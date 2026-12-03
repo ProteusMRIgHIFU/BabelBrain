@@ -1431,6 +1431,7 @@ class BabelBrain(QWidget):
         return hasattr(self,'_NiftiMergeAc')
 
     def UpdateAcousticTab(self):
+        self.AcSim._txTabs.setCurrentIndex(self._TrajectoryNumber)
         self.AcSim.NotifyGeneratedMask()
         #once UI elements are updated, we handle here special cases
         if self.Config['TrajectoryType']=='localite':
@@ -1793,7 +1794,7 @@ class BabelBrain(QWidget):
                 return n,row
         return -1,None
 
-    def _UpdateVTKDomain(self,bFullyPopulate):
+    def _UpdateVTKDomain(self,bFullyPopulate=False):
 
         if bFullyPopulate:
             lTraj=np.arange(len(self.Config['ID']))
