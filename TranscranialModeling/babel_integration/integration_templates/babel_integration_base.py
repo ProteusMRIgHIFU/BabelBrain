@@ -1519,7 +1519,8 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
                                                              QCorrection=self._QCorrection,
                                                              SensorSubSampling=self._SensorSubSampling,
                                                              SensorStart=self._SensorStart,
-                                                             ReflectorMask=self._SubAirRegions)
+                                                             ReflectorMask=self._SubAirRegions,
+                                                             FieldStorage='float16')
             
             print('self._DictPeakValue',self._DictPeakValue['Pressure'].max())
             
@@ -1552,7 +1553,8 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
                                                                  QCorrection=self._QCorrection,
                                                                  SensorSubSampling=self._SensorSubSampling,
                                                                  SensorStart=self._SensorStart,
-                                                                 ReflectorMask=self._SubAirRegions)
+                                                                 ReflectorMask=self._SubAirRegions,
+                                                                 FieldStorage='float16')
                 self._InputParamBack=InputParam['IndexSensorMap']
         else:
             self._SensorRefocus,_,self._DictPeakValueRefocus,InputParam=PModel.StaggeredFDTD_3D_with_relaxation(
@@ -1582,7 +1584,8 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
                                                              QCorrection=self._QCorrection,
                                                              SensorSubSampling=self._SensorSubSampling,
                                                              SensorStart=self._SensorStart,
-                                                             ReflectorMask=self._SubAirRegions)
+                                                             ReflectorMask=self._SubAirRegions,
+                                                             FieldStorage='float16')
             self._InputParamRefocus=InputParam['IndexSensorMap']
 
         print('self._DictPeakValue keys',self._DictPeakValue.keys())
