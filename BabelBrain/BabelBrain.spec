@@ -203,7 +203,7 @@ binaries = []
 # --execute / --code and --serve CLI entries; 'ArtifactIO' is imported by the
 # server and (guarded) by the pipeline modules. List them so the frozen binary
 # always bundles them.
-hiddenimports = ['scripting', 'server', 'ArtifactIO', 'FastGzip',
+hiddenimports = ['BabelBrainApp', 'scripting', 'server', 'ArtifactIO', 'FastGzip',
                  'RemoteServers', 'RunServerCalculation',
                  'client_functions', 'GUIComponents.RemoteServerDialog']
 upx_exclude_list = []
@@ -226,7 +226,7 @@ commonDatas = collect_transducer_configs() + collect_gpu_kernels() + [
     ("babel_transducers/transducer_templates/tx_form.py.jinja", "./babel_transducers/transducer_templates"),
     # Ready-to-edit custom transducer yaml templates, one per geometry type, shipped for users to copy
     *[(path, "./custom_tx_templates") for path in sorted(glob(os.path.join("..", "custom_tx_templates", "*.yaml")))],
-    # Bundle root: read by the top-level modules (BabelBrain.py, ClockDialog.py,
+    # Bundle root: read by the top-level modules (BabelBrainApp.py, ClockDialog.py,
     # CTZTEProcessing.py) and by anything calling bundle_root()
     ("default.yaml", "./"),
     ("version.txt", "./"),

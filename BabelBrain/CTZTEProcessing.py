@@ -14,18 +14,14 @@ import sys
 import tempfile
 from operator import itemgetter
 
-import matplotlib.pyplot as plt
 import nibabel
 import numpy as np
 import scipy
 import SimpleITK as sitk
 from BabelViscoFDTD.H5pySimple import ReadFromH5pyStream
-from Calibration.ViewResults import PlotViewerCalibration
 from linetimer import CodeTimer
-from mpl_toolkits.axes_grid1 import make_axes_locatable
 from nibabel import processing
 from nibabel.spaces import vox2out_vox
-from PySide6.QtWidgets import QDialog
 from scipy import signal
 from skimage.measure import label, regionprops
 
@@ -38,6 +34,10 @@ except Exception:
 # Faster .nii.gz writing (see FastGzip.py)
 from FastGzip import save_nifti
 from Utils.paths import resource_path
+
+# GUI and plotting modules (PySide6, matplotlib) are imported inside the functions
+# that use them: this module also runs in the Step 1 worker process, which should
+# not pay for loading them.
 
 logger = logging.getLogger()
 _IS_MAC = platform.system() == 'Darwin'
@@ -427,6 +427,8 @@ def get_si_aligned_dimension(affine):
     return dim, direction, score
 
 def ConfirmPseudoCT(CTfname):
+    from PySide6.QtWidgets import QDialog
+    from Calibration.ViewResults import PlotViewerCalibration
     basepath=os.path.split(CTfname)[0]
     dialog = PlotViewerCalibration([basepath+os.sep+'pCT_histogram.pdf'],
                                    title="PseudoCT results",
@@ -436,6 +438,8 @@ def ConfirmPseudoCT(CTfname):
     return dialog.exec()==QDialog.Accepted
 
 def GeneratePseudoCTHistogram(pCT,CTfname,DistanceFromTop=80.0):
+    import matplotlib.pyplot as plt
+    from mpl_toolkits.axes_grid1 import make_axes_locatable
     dim, direction, score=get_si_aligned_dimension(pCT.affine)
     zm=pCT.header.get_zooms()
     NumberVoxelsFromTop=int(DistanceFromTop/zm[dim])
@@ -577,6 +581,7 @@ def ConvertZTE_PETRA_pCT(InputT1,
             arrZTE/=np.max(locs)
 
             if bGeneratePETRAHistogram:
+                import matplotlib.pyplot as plt
                 plt.figure()
                 plt.plot(bins, hist_vals);
                 for ind2 in locs:

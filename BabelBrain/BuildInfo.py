@@ -4,7 +4,7 @@ Identity of the running BabelBrain build.
 
 Shared by the main window and the initial file-selection dialog, which both put
 the build in their title bar. It lives in its own module because
-``SelFiles.SelFiles`` is imported *by* ``BabelBrain.py`` — importing back the
+``SelFiles.SelFiles`` is imported *by* ``BabelBrainApp.py`` — importing back the
 other way for these two helpers would be circular.
 '''
 import json

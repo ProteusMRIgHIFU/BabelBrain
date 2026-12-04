@@ -850,7 +850,7 @@ class Babel_Thermal(QWidget):
                     self._ThermalResults=[]
                     return
                 self._NiftiThermalNames.append(os.path.splitext(ThermalName)[0])
-                self._ThermalResults.append(ReadFromH5py(ThermalName))
+                self._ThermalResults.append(ReadFromH5pyStream(ThermalName))
             if not self._IsMergedTab():
                 self._ThermalSource[self._TrajectoryNumber]=self._AcousticSignature(self._AcSimFullSolName())
             else:

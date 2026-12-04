@@ -26,7 +26,7 @@ def LevelLabels():
     A function rather than a module-level dict: this module is imported long
     before main() installs the translators, so a dict built at import time would
     capture the English wording and keep it for the life of the process. Same
-    pattern as _TissueLegendNames() in BabelBrain.py.
+    pattern as _TissueLegendNames() in BabelBrainApp.py.
     """
     return {
         TELEMETRY_OFF: TR("L0: No telemetry (default)"),

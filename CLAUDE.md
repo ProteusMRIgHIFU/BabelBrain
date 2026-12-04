@@ -58,7 +58,8 @@ The application implements a three-step pipeline:
 
 ### Key Modules
 
-- **`BabelBrain/BabelBrain.py`** — Main `QWidget`-based GUI orchestrator (~1490 lines). Drives the 3-step workflow, manages configuration, and spawns worker threads.
+- **`BabelBrain/BabelBrain.py`** — Thin entry script: `freeze_support()`, then `BabelBrainApp.main()`. Keep heavy imports out of it: every spawn worker re-runs it.
+- **`BabelBrain/BabelBrainApp.py`** — Main `QWidget`-based GUI orchestrator. Drives the 3-step workflow, manages configuration, and spawns worker processes.
 - **`BabelBrain/BabelDatasetPreps.py`** — Image registration, tissue segmentation, and domain generation (~1177 lines). Core Step 1 logic.
 - **`BabelBrain/FileManager.py`** — Hash-based incremental caching. Hash signatures on input files prevent redundant recalculations when inputs haven't changed.
 - **`TranscranialModeling/BabelIntegrationBASE.py`** — Base class for FDTD integration (~2848 lines). Subclassed for each transducer type.

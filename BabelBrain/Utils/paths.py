@@ -39,7 +39,7 @@ def resource_path(anchor: str | Path) -> Path:
     if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
         root = Path(sys._MEIPASS)
 
-        # Top-level modules (BabelBrain.py, CTZTEProcessing.py, ...) have their
+        # Top-level modules (BabelBrainApp.py, CTZTEProcessing.py, ...) have their
         # frozen __file__ directly in the bundle root, so `subdir` is the name of
         # the bundle root itself ("Frameworks" inside a macOS .app, "_internal"
         # on Windows/Linux) rather than a folder mapped by the .spec.

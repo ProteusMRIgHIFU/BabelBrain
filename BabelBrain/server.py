@@ -844,7 +844,7 @@ _BACKEND_CODE = {'CUDA': 1, 'OpenCL': 2, 'Metal': 3, 'MLX': 4}
 def _assign_gpu(bb, device):
     """Point the session's bb at an assigned GPU for the next compute. The
     calculate handlers read Config['ComputingDevice']/['ComputingBackend'] when
-    they spawn the compute subprocess (BabelBrain.py:1804-1805), so setting them
+    they spawn the compute subprocess (BabelBrainApp.py, RunMaskGeneration), so setting them
     here — just before the run's click — is what binds this compute to `device`."""
     name, backend = device
     bb.Config['ComputingDevice'] = name

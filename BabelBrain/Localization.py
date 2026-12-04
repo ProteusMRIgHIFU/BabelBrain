@@ -87,7 +87,7 @@ MODE_TVUS = 'tvus'
 
 # The UI language is a per-user, per-machine preference, not a property of the
 # dataset, so it lives in the same file as the telemetry consent rather than in
-# the per-dataset .ini. Kept here (not in BabelBrain.py) so that the Options
+# the per-dataset .ini. Kept here (not in BabelBrainApp.py) so that the Options
 # dialog can read and write it without importing the main module.
 USER_CONFIG = os.path.join(str(Path.home()), '.config', 'BabelBrain',
                            'lastselection.yaml')
@@ -125,7 +125,7 @@ _INSTALLED = []
 def resource_path():  # needed for bundling
     """Absolute path to the resource root; works for dev and for PyInstaller.
 
-    Mirrors the helper of the same name in BabelBrain.py and CTZTEProcessing.py.
+    Mirrors the helper of the same name in BabelBrainApp.py and CTZTEProcessing.py.
     Duplicated rather than imported so that this module stays free of any
     BabelBrain import (it is loaded before the main window exists).
     """
@@ -261,7 +261,7 @@ def get_ui_language():
 
 def set_ui_language(code):
     """Persist the preference. Mirrors SaveTelemetryLevelToConfig in
-    BabelBrain.py: read-modify-write so the other keys in the file survive."""
+    BabelBrainApp.py: read-modify-write so the other keys in the file survive."""
     try:
         os.makedirs(os.path.dirname(USER_CONFIG), exist_ok=True)
         cfg = {}

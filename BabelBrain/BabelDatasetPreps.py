@@ -18,15 +18,16 @@ import time
 from glob import glob
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import nibabel
 import numpy as np
 import numpy.linalg as npl
-import pandas as pd
 import pymeshfix
 import pyvista as pv
 import trimesh
-import vtk
+# Only the classes used here: the `vtk` umbrella module loads every VTK module (~1 s).
+from vtkmodules.vtkFiltersCore import vtkSmoothPolyDataFilter, vtkWindowedSincPolyDataFilter
+from vtkmodules.vtkIOGeometry import vtkSTLWriter
+from vtkmodules.vtkIOLegacy import vtkPolyDataReader
 import yaml
 from histoprint import print_hist, text_hist
 from linetimer import CodeTimer
@@ -70,10 +71,10 @@ def smooth(inputModel, method='Laplace', iterations=30, laplaceRelaxationFactor=
     """Smoothes surface model using a Laplacian filter or Taubin's non-shrinking algorithm.
     """
     if method == "Laplace":
-      smoothing = vtk.vtkSmoothPolyDataFilter()
+      smoothing = vtkSmoothPolyDataFilter()
       smoothing.SetRelaxationFactor(laplaceRelaxationFactor)
     else:  # "Taubin"
-      smoothing = vtk.vtkWindowedSincPolyDataFilter()
+      smoothing = vtkWindowedSincPolyDataFilter()
       smoothing.SetPassBand(taubinPassBand)
     smoothing.SetBoundarySmoothing(boundarySmoothing)
     smoothing.SetNumberOfIterations(iterations)
@@ -97,12 +98,12 @@ def MaskToStl(binmask,affine):
     with tempfile.TemporaryDirectory() as tmpdirname:
         surface.save(tmpdirname+os.sep+'__t.vtk')
 
-        reader = vtk.vtkPolyDataReader()
+        reader = vtkPolyDataReader()
         reader.SetFileName(tmpdirname+os.sep+'__t.vtk')
         reader.ReadAllFieldsOn()
         reader.Update()
 
-        writer = vtk.vtkSTLWriter()
+        writer = vtkSTLWriter()
         writer.SetInputData(smooth(reader.GetOutput()))
         writer.SetFileName(tmpdirname+os.sep+'__t.stl')
         writer.SetFileTypeToBinary()

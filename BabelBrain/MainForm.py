@@ -207,7 +207,7 @@ class BabelBrainMainForm(QWidget):
 
         lay.addStretch(1)
 
-        # Steering-axes cue (see GUIComponents/OrientationCue.py); BabelBrain.py
+        # Steering-axes cue (see GUIComponents/OrientationCue.py); BabelBrainApp.py
         # reaches it as `self.Widget.OrientationCue`.
         from GUIComponents.OrientationCue import OrientationCue
         self.OrientationCue = OrientationCue()
