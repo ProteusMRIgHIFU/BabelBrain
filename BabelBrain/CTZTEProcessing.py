@@ -126,7 +126,12 @@ def RunElastix(reference,moving,finalname,ElastixOptimizer='AdaptiveStochasticGr
                 path_script = os.path.join(resource_path(__file__), "ExternalBin/elastix/run_linux.sh")
             elif _IS_MAC:
                 shell='zsh'
-                path_script = os.path.join(resource_path(__file__), "ExternalBin/elastix/run_mac.sh")
+                # native ARM64 build (mac_arm64/) on Apple Silicon; legacy x86_64 build (mac/) on Intel
+                # (an x86_64 Python under Rosetta 2 reports x86_64 and keeps using the Intel binary)
+                if platform.machine() == 'arm64':
+                    path_script = os.path.join(resource_path(__file__), "ExternalBin/elastix/run_mac_arm64.sh")
+                else:
+                    path_script = os.path.join(resource_path(__file__), "ExternalBin/elastix/run_mac.sh")
             
             logger.info("Starting Elastix")
             result = subprocess.run(
