@@ -12,6 +12,25 @@ is_mac = "Darwin" in platform.system()
 # Helper Functions
 # ==============================================================================
 
+def _is_other_arch_mac_elastix(path):
+    """True for macOS elastix files of the architecture this build does NOT target.
+
+    ExternalBin/elastix carries mac/ (x86_64, run_mac.sh, run_mac_transformix.sh)
+    and mac_arm64/ (arm64, run_mac_arm64.sh). RunElastix picks one at runtime with
+    platform.machine() of the frozen Python, which has the build's architecture, so
+    the other one is never used and is left out of the bundle.
+    """
+    if not is_mac:
+        return False
+    elastix_dir = os.path.join("ExternalBin", "elastix") + os.sep
+    if not path.startswith(elastix_dir):
+        return False
+    rel = path[len(elastix_dir):]
+    if "arm64" in platform.platform():
+        return rel.startswith("mac" + os.sep) or rel in ("run_mac.sh", "run_mac_transformix.sh")
+    return rel.startswith("mac_arm64" + os.sep) or rel == "run_mac_arm64.sh"
+
+
 def collect_external_bin_binaries():
 
     collected_binaries = []
@@ -19,6 +38,8 @@ def collect_external_bin_binaries():
     # Recursively loop through external bin directory and add binaries
     for path in glob("ExternalBin" + os.sep + "**", recursive=True):
         if os.path.isfile(path):
+            if _is_other_arch_mac_elastix(path):
+                continue
             # PlanTUS is a pinned submodule: bundle its whole tree (yaml configs,
             # .scene templates, .gii transducer models, code), not just .py files.
             # glob("**") already skips dotfiles, so .git contents are excluded.
