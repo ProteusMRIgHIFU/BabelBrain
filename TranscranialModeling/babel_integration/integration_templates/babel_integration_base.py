@@ -1455,7 +1455,7 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
     def RUN_SIMULATION(self,GPUName='SUPER',SelMapsRMSPeakList=['Pressure'],bRefocused=False,
                        bApplyCorrectionForDispersion=True,
                        COMPUTING_BACKEND=1,bDoRefocusing=True,
-                       bDoStressSource=False,SelRMSorPeak=1):
+                       bDoStressSource=False,SelRMSorPeak=1,PMLType='cpml'):
         '''
         Run the main FDTD simulation and (optionally) the backpropagation/refocused simulation.
 
@@ -1473,8 +1473,12 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
             Backend to use for computation (default is 1).
         bDoRefocusing : bool, optional
             If True, perform backpropagation/refocusing (default is True).
+        PMLType : str, optional
+            Absorbing layer of BabelViscoFDTD: 'split' (split-field PML, default) or 'cpml' (convolutional
+            PML, faster and without reflection when the layer medium is attenuating).
         '''
         MaterialList=self.ReturnArrayMaterial()
+        print('Using PMLType',PMLType)
 
         print('Using SelRMSorPeak',SelRMSorPeak)
 
@@ -1520,7 +1524,8 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
                                                              SensorSubSampling=self._SensorSubSampling,
                                                              SensorStart=self._SensorStart,
                                                              ReflectorMask=self._SubAirRegions,
-                                                             FieldStorage='float16')
+                                                             FieldStorage='float16',
+                                                             PMLType=PMLType)
             
             print('self._DictPeakValue',self._DictPeakValue['Pressure'].max())
             
@@ -1554,7 +1559,8 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
                                                                  SensorSubSampling=self._SensorSubSampling,
                                                                  SensorStart=self._SensorStart,
                                                                  ReflectorMask=self._SubAirRegions,
-                                                                 FieldStorage='float16')
+                                                                 FieldStorage='float16',
+                                                                 PMLType=PMLType)
                 self._InputParamBack=InputParam['IndexSensorMap']
         else:
             self._SensorRefocus,_,self._DictPeakValueRefocus,InputParam=PModel.StaggeredFDTD_3D_with_relaxation(
@@ -1585,7 +1591,8 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
                                                              SensorSubSampling=self._SensorSubSampling,
                                                              SensorStart=self._SensorStart,
                                                              ReflectorMask=self._SubAirRegions,
-                                                             FieldStorage='float16')
+                                                             FieldStorage='float16',
+                                                             PMLType=PMLType)
             self._InputParamRefocus=InputParam['IndexSensorMap']
 
         print('self._DictPeakValue keys',self._DictPeakValue.keys())
