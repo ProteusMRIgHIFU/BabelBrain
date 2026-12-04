@@ -741,6 +741,10 @@ class _OffscreenVTKWidget(QWidget):
     def Start(self):
         pass
 
+    def Finalize(self):
+        # Same as QVTKRenderWindowInteractor.Finalize(); called from release_render_windows()
+        self._rw.Finalize()
+
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
         # physical pixels, as QVTKRenderWindowInteractor does (offscreen DPR is 1
@@ -952,7 +956,8 @@ class SliceViewport(QFrame):
             actor.GetPositionCoordinate().SetCoordinateSystemToNormalizedViewport()
             actor.SetPosition(nx, ny)
             actor.VisibilityOff()
-            self.renderer.AddActor2D(actor)
+            # AddViewProp, not AddActor2D: the alias was removed in VTK 9.7.
+            self.renderer.AddViewProp(actor)
             self._orient_actors.append(actor)
 
     def set_orientation_labels(self, left: str, right: str,

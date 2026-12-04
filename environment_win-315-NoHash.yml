@@ -50,7 +50,7 @@ dependencies:
   - py-cpuinfo=9.0.0
   - pydicom=3.0.2
   - pyopencl=2026.1.5
-  - pyside6=6.11.3  # unpinned in 3.14 file; pinned here to match the mac 3.15 envs
+  - pyside6=6.12.1  # unpinned in 3.14 file; first line with official 3.15 support + PYSIDE-3471 lazy-import fix
   - pytest=9.0.3
   - pytest-html=4.2.0
   - pytest-metadata=3.1.1
