@@ -192,7 +192,7 @@ def generate_annular_array_tx(frequency, focal_length, inner_diameters, outer_di
 
     return annular_array_tx
 
-def generate_square_element(tx_elem_length, deadspace, frequency, sos=1500, ppw=12.0):
+def generate_square_element(tx_elem_length, frequency, sos=1500, ppw=12.0):
     """
     One sentence summary of what the method does.
     
@@ -238,7 +238,7 @@ def generate_square_element(tx_elem_length, deadspace, frequency, sos=1500, ppw=
     element_centers_xx, element_centers_yy = np.meshgrid(centers_x, centers_x)
     centres[:, 0] = element_centers_xx.flatten()
     centres[:, 1] = element_centers_yy.flatten()
-    centres[:, 2] = deadspace
+    centres[:, 2] = 0.0
 
     # Top Left Corner
     vertices_display[0::4, 0] = centres[:, 0] - half_step
@@ -256,9 +256,10 @@ def generate_square_element(tx_elem_length, deadspace, frequency, sos=1500, ppw=
     vertices_display[3::4, 0] = centres[:, 0] - half_step
     vertices_display[3::4, 1] = centres[:, 1] + half_step
 
-    vertices_display[:, 2] = deadspace
+    vertices_display[:, 2] = 0.0
 
     tx["center"] = centres
+    tx["elemcenter"] = np.zeros((1, 3))
     tx["ds"] = ds
     tx["normal"] = normals
     tx["VertDisplay"] = vertices_display
@@ -273,8 +274,9 @@ def generate_flat_array_2d_tx(element_coords, num_elements, tx_elem_width, deads
     '''
 
     # Individual tx element
-    tx_element = generate_square_element(tx_elem_width, deadspace, frequency, sos, ppw_surface)
-    
+    tx_element = generate_square_element(tx_elem_width, frequency, sos, ppw_surface)
+    shift_tx(tx_element,deadspace)
+
     # Validate element coords
     if validate_elements:
         check_normal_distance_tolerance(element_coords,num_elements,tx_elem_width)
