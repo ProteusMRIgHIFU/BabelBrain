@@ -1264,10 +1264,23 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
         self._DimDomain[0]=self._N1*SpatialStep
         self._DimDomain[1]=self._N2*SpatialStep
         self._DimDomain[2]=self._N3*SpatialStep
+
+        OverWritePulseLength=0.0
         
         self._TimeSimulation=np.sqrt((self._DimDomain[0]-self._PMLThickness*2*SpatialStep)**2+
                                      (self._DimDomain[1]-self._PMLThickness*2*SpatialStep)**2+
                                      (self._DimDomain[2]-self._PMLThickness*2*SpatialStep)**2)/MatArray[0,1] #time to cross one corner to another
+        if os.environ.get('BABELBRAIN_TSUS_EXVIVO_LONGPULSE','0') != '0':
+            OverWritePulseLength_ms=float(os.environ.get('BABELBRAIN_TSUS_EXVIVO_LONGPULSE','0'))
+            OverWritePulseLength=OverWritePulseLength_ms/1000.0
+
+        if OverWritePulseLength!=0.0:
+            if OverWritePulseLength>self._TimeSimulation:
+                print(f'OverWritePulseLength ({OverWritePulseLength}s) larger than  TimeSimulation ({self._TimeSimulation})s')
+            elif OverWritePulseLength<self._TimeSimulation:
+                print(f'OverWritePulseLength ({OverWritePulseLength}s) smaller than  TimeSimulation ({self._TimeSimulation})s')
+            self._TimeSimulation=OverWritePulseLength
+        
         self._TimeSimulation=np.floor(self._TimeSimulation/self._TemporalStep)*self._TemporalStep
         
         TimeVector=np.arange(0.0,self._TimeSimulation,self._TemporalStep)
@@ -1291,12 +1304,18 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
 
         print('PPP, Subsampling, PPP for sensors ', self._PPP,self._SensorSubSampling, self._PPP/self._SensorSubSampling)
         assert((self._PPP%self._SensorSubSampling)==0)
-        nStepsBack=int(self._NumberCyclesToTrackAtEnd*self._PPP)
-        if os.environ.get('BABELBRAIN_TSUS_EXVIVO','0') !='0':
-            print('BABELBRAIN_TSUS_EXVIVO capturing all time data')
-            self._SensorStart=0 # 
+       
+        if os.environ.get('BABELBRAIN_TSUS_EXVIVO','0') !='0' and os.environ.get('BABELBRAIN_TSUS_EXVIVO_LONGPULSE','0') =='0':
+                print('BABELBRAIN_TSUS_EXVIVO capturing all time data')
+                self._SensorStart=0 #            
         else:
+            if os.environ.get('BABELBRAIN_TSUS_EXVIVO_LONGPULSE','0') !='0':
+                self._NumberCyclesToTrackAtEnd = 10
+                print(f'BABELBRAIN_TSUS_EXVIVO capturing {self._NumberCyclesToTrackAtEnd} cycles')
+            nStepsBack=int(self._NumberCyclesToTrackAtEnd*self._PPP)
             self._SensorStart=int((TimeVector.shape[0]-nStepsBack)/self._SensorSubSampling)
+            if self._SensorStart<0:
+                self._SensorStart=0
 
         self._SubAirRegions=None
         #we add the material map
