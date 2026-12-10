@@ -357,7 +357,8 @@ def generate_array_3d_tx(frequency,element_coords, element_normals=None,num_elem
     elif element_type == 'annular':
             tx_element = generate_annular_curved_surface(length_step=lstep,focal_length=element_properties['focal_length'],outer_diameter=element_properties['outer_diameter'],inner_diameter=element_properties['inner_diameter'])
     elif element_type == 'annular_flat':
-        element_properties['focal_length'] = 1e3
+        if 'focal_length' not in element_properties:
+            element_properties['focal_length'] = 1e3
         tx_element = generate_annular_curved_surface(length_step=lstep,focal_length=element_properties['focal_length'],outer_diameter=element_properties['outer_diameter'],inner_diameter=element_properties['inner_diameter'])
     elif element_type == 'square':
         tx_element = generate_square_element(element_properties['width'], frequency, sos, ppw_surface)
