@@ -353,12 +353,12 @@ def generate_array_3d_tx(frequency,element_coords, element_normals=None,num_elem
     # Individual tx element
     element_type = element_properties['type']
     if element_type == 'curved':
-        tx_element = generate_curved_surface(length_step=lstep, outer_diameter=element_properties['outer_diam'], focal_length=element_properties['focal_length'])
+        tx_element = generate_curved_surface(length_step=lstep, outer_diameter=element_properties['outer_diameter'], focal_length=element_properties['focal_length'])
     elif element_type == 'annular':
-            tx_element = generate_annular_curved_surface(length_step=lstep,focal_length=element_properties['focal_length'],outer_diameter=element_properties['outer_diam'],inner_diameter=element_properties['inner_diam'])
+            tx_element = generate_annular_curved_surface(length_step=lstep,focal_length=element_properties['focal_length'],outer_diameter=element_properties['outer_diameter'],inner_diameter=element_properties['inner_diameter'])
     elif element_type == 'annular_flat':
         element_properties['focal_length'] = 1e3
-        tx_element = generate_annular_curved_surface(length_step=lstep,focal_length=element_properties['focal_length'],outer_diameter=element_properties['outer_diam'],inner_diameter=element_properties['inner_diam'])
+        tx_element = generate_annular_curved_surface(length_step=lstep,focal_length=element_properties['focal_length'],outer_diameter=element_properties['outer_diameter'],inner_diameter=element_properties['inner_diameter'])
     elif element_type == 'square':
         tx_element = generate_square_element(element_properties['width'], frequency, sos, ppw_surface)
     
@@ -368,7 +368,7 @@ def generate_array_3d_tx(frequency,element_coords, element_normals=None,num_elem
 
     # Validate element coords, element width is the outer diameter (curved/annular) or the square width
     if validate_elements:
-        check_normal_distance_tolerance(element_coords,num_elements,element_properties.get('outer_diam', element_properties.get('width')))
+        check_normal_distance_tolerance(element_coords,num_elements,element_properties.get('outer_diameter', element_properties.get('width')))
 
     # Initialization
     array_3d_tx = {}
