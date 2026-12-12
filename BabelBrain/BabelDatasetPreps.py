@@ -8,6 +8,7 @@ ABOUT:
 
 '''
 import gc
+import inspect
 import os
 import platform
 import re
@@ -62,6 +63,10 @@ try:
     from FileManager import FileManager
 except:
     from .FileManager import FileManager
+try:
+    import MasterDomain
+except:
+    from . import MasterDomain
 from Utils.paths import resource_path
 
 _IS_MAC = platform.system() == 'Darwin'
@@ -389,8 +394,135 @@ def ApplyFlipping(data,affine,bFlipINifti,bFlipJNifti):
     return data,affine
     
         
+def _ReadTrajectoryMatrix(Mat4Trajectory,TrajectoryType,TrajectoryNumber):
+    '''4x4 trajectory matrix (rotation and target location) from an array or an exported file.'''
+    if type(Mat4Trajectory) is np.ndarray:
+        print('Mat4Trajectory passed as an array')
+        RMat=Mat4Trajectory.copy()
+        if len(RMat.shape)==3: #multi trajectory
+            RMat=RMat[:,:,TrajectoryNumber]
+    else:
+        if TrajectoryType =='brainsight':
+            print('*'*40+'\n Reading orientation and target location directly from Brainsight export\n'+'*'*40)
+            RMat=ReadTrajectoryBrainsight(Mat4Trajectory)
+            if len(RMat.shape)==3: #multi trajectory
+                RMat=RMat[:,:,TrajectoryNumber]
+        elif TrajectoryType =='slicer':
+            inMat=read_itk_affine_transform(Mat4Trajectory)
+            if len(inMat.shape)==3: #multi trajectory
+                inMat=inMat[:,:,TrajectoryNumber]
+            #we add this as in Brainsight the needle for trajectory starts at with a vector pointing 
+            #to the feet direction , while in SlicerIGT it starts with a vector towards the head
+            print('*'*40+'\n Reading orientation and target location directly from Slicer export\n'+'*'*40)
+            RMat = itk_to_BSight(inMat)
+        else:
+            raise ValueError("Trajectory type not supported yet: "+TrajectoryType)
+    return RMat
+
+def _GenerateCharmMeshes(S1_file_manager,bTVUS_OPERATION):
+    '''
+    Skin, CSF and skull surface meshes from the charm label volume, saved as the STL files of the
+    SimNIBS folder. Returns the head mask (SimpleITK) used by the ZTE/PETRA processing.
+    '''
+    inputfilenames = S1_file_manager.input_files
+    outputfilenames = S1_file_manager.output_files
+    charminput = inputfilenames['SimbNIBSinput']
+    charm = S1_file_manager.load_file(charminput)
+    charmdata=np.ascontiguousarray(charm.get_fdata(dtype=np.float32))[:,:,:,0]
+    AllTissueRegion=charmdata>0 #this mimics what the old headreco does for skin
+    
+    tissues = S1_file_manager.load_file(charminput)
+    tissues = S1_file_manager.nibabel_to_sitk(tissues)
+    TMaskItk = tissues > 0
+
+    BoneRegion=(charmdata>0) & (charmdata!=5) #this mimics what the old headreco does for bone
+    CSFRegion=(charmdata==1) | (charmdata==2) | (charmdata==3) | (charmdata==9) #this mimics what the old headreco does for skin
+    if bTVUS_OPERATION and os.environ.get('BABELBRAIN_TSUS_EXVIVO','0') != '0':
+        print('BABELBRAIN_TSUS_EXVIVO:Using eroded AllTissueRegion for CSF region')
+        CSFRegion=ndimage.binary_erosion(AllTissueRegion,iterations=10) # for ex vivo, we just do a dummy region
+    with CodeTimer("CTS:L3:S1: charm surface recon",unit='s'):
+        skin_mesh=MaskToStl(AllTissueRegion,charm.affine)
+        csf_mesh=MaskToStl(CSFRegion,charm.affine)
+        skull_mesh=MaskToStl(BoneRegion,charm.affine)
+        
+        if skin_mesh.body_count != 1:
+            print('skin_mesh is invalid... trying to fix')
+            skin_mesh = FixMesh(skin_mesh)
+        S1_file_manager.save_file(file_data=skin_mesh,filename=outputfilenames['Skin_STL'])
+
+        if csf_mesh.body_count != 1:
+            print('csf_mesh is invalid... trying to fix')
+            csf_mesh = FixMesh(csf_mesh)
+        S1_file_manager.save_file(file_data=csf_mesh,filename=outputfilenames['CSF_STL'])
+
+        if skull_mesh.body_count != 1:
+            print('skull_mesh is invalid... trying to fix')
+            skull_mesh = FixMesh(skull_mesh)
+        S1_file_manager.save_file(file_data=skull_mesh,filename=outputfilenames['Skull_STL'])
+
+    S1_file_manager.save_file(file_data=None,filename=outputfilenames['ReuseSimbNIBS'],precursor_files=inputfilenames.values())
+    gc.collect()
+    return TMaskItk
+
+def _CTInT1Space(S1_file_manager,T1Conformal_nii,TMaskItk,CTType,ElastixOptimizer,
+                 bInvertZTE=False,
+                 PetraMRIPeakDistance=50,
+                 PetraNPeaks=2,
+                 bGeneratePETRAHistogram=False,
+                 PETRASlope=-2080.0,
+                 PETRAOffset=2133.2,
+                 ZTESlope=-2085.0,
+                 ZTEOffset=2329.0):
+    '''
+    CT-type input in T1W space: bias correction, coregistration and pseudo-CT conversion for
+    ZTE/PETRA, coregistration for CT/density maps. This is the expensive part (elastix, N4).
+    '''
+    if CTType in [2,3]:
+        print('Processing ZTE/PETRA to pCT')
+        bIsPetra = CTType==3
+        with CodeTimer("CTS:L3:S1: Bias and coregistration ZTE/PETRA to T1",unit='s'):
+            rT1,rZTE = CTZTEProcessing.BiasCorrecAndCoreg(T1Conformal_nii,
+                                                          TMaskItk,
+                                                          S1_file_manager,
+                                                          ElastixOptimizer,
+                                                          bIsPetra=bIsPetra,
+                                                          bInvertZTE=bInvertZTE)
+        with CodeTimer("CTS:L3:S1: Conversion ZTE/PETRA to pCT",unit='s'):
+            rCT = CTZTEProcessing.ConvertZTE_PETRA_pCT(rT1,
+                                                       rZTE,
+                                                       TMaskItk,
+                                                       S1_file_manager,
+                                                       bIsPetra=bIsPetra,
+                                                       PetraMRIPeakDistance=PetraMRIPeakDistance,
+                                                       PetraNPeaks=PetraNPeaks,
+                                                       bGeneratePETRAHistogram=bGeneratePETRAHistogram,
+                                                       PETRASlope=PETRASlope,
+                                                       PETRAOffset=PETRAOffset,
+                                                       ZTESlope=ZTESlope,
+                                                       ZTEOffset=ZTEOffset)
+        gc.collect()
+    else:
+        with CodeTimer("CTS:L3:S1: Coregistration CT to T1",unit='s'):
+            rCT = CTZTEProcessing.CTCorreg(T1Conformal_nii,
+                                           S1_file_manager,
+                                           ElastixOptimizer,
+                                           ResampleFilter,
+                                           ResampleFilterCOMPUTING_BACKEND)
+        gc.collect()
+    return rCT
+
+def _CTInT1OutputFile(CTType,CoregCT_MRI,inputfilenames,outputfilenames):
+    '''File holding the CT-type input in T1W space once _CTInT1Space has run (the legacy reuse path loads the same file).'''
+    if CTType in [2,3]:
+        return outputfilenames['pCTfname']
+    if CoregCT_MRI == 0:
+        return inputfilenames['ExtraScan']
+    if CoregCT_MRI == 1:
+        return outputfilenames['CTInT1W']
+    return outputfilenames['T1WinCT']
+
 #process first with SimbNIBS
-def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
+def _GetSkullMaskLegacy(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
                                 SimbNIBSType='charm',# indicate if processing was done with charm or headreco
                                 T1Source_nii ='4007/4007_keep/m2m_4007_keep/T1.nii.gz',
                                 T1Conformal_nii='4007/4007_keep/m2m_4007_keep/T1fs_conform.nii.gz', #be sure it is the conformal 
@@ -509,42 +641,7 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
             TMaskItk = tissues > 0
         else:
             #while charm is much more powerful to segment skull regions, we need to calculate the meshes ourselves
-            charminput = inputfilenames['SimbNIBSinput']
-            charm = S1_file_manager.load_file(charminput)
-            charmdata=np.ascontiguousarray(charm.get_fdata(dtype=np.float32))[:,:,:,0]
-            AllTissueRegion=charmdata>0 #this mimics what the old headreco does for skin
-            
-            tissues = S1_file_manager.load_file(charminput)
-            tissues = S1_file_manager.nibabel_to_sitk(tissues)
-            TMaskItk = tissues > 0
-
-            BoneRegion=(charmdata>0) & (charmdata!=5) #this mimics what the old headreco does for bone
-            CSFRegion=(charmdata==1) | (charmdata==2) | (charmdata==3) | (charmdata==9) #this mimics what the old headreco does for skin
-            if bTVUS_OPERATION and os.environ.get('BABELBRAIN_TSUS_EXVIVO','0') != '0':
-                print('BABELBRAIN_TSUS_EXVIVO:Using eroded AllTissueRegion for CSF region')
-                CSFRegion=ndimage.binary_erosion(AllTissueRegion,iterations=10) # for ex vivo, we just do a dummy region
-            with CodeTimer("CTS:L3:S1: charm surface recon",unit='s'):
-                skin_mesh=MaskToStl(AllTissueRegion,charm.affine)
-                csf_mesh=MaskToStl(CSFRegion,charm.affine)
-                skull_mesh=MaskToStl(BoneRegion,charm.affine)
-                
-                if skin_mesh.body_count != 1:
-                    print('skin_mesh is invalid... trying to fix')
-                    skin_mesh = FixMesh(skin_mesh)
-                S1_file_manager.save_file(file_data=skin_mesh,filename=skin_stl)
-
-                if csf_mesh.body_count != 1:
-                    print('csf_mesh is invalid... trying to fix')
-                    csf_mesh = FixMesh(csf_mesh)
-                S1_file_manager.save_file(file_data=csf_mesh,filename=csf_stl)
-
-                if skull_mesh.body_count != 1:
-                    print('skull_mesh is invalid... trying to fix')
-                    skull_mesh = FixMesh(skull_mesh)
-                S1_file_manager.save_file(file_data=skull_mesh,filename=skull_stl)
-
-            S1_file_manager.save_file(file_data=None,filename=outputfilenames['ReuseSimbNIBS'],precursor_files=inputfilenames.values())
-            gc.collect()
+            TMaskItk = _GenerateCharmMeshes(S1_file_manager,bTVUS_OPERATION)
     else:
         tissues = S1_file_manager.load_file(inputfilenames['SimbNIBSinput'])
         tissues = S1_file_manager.nibabel_to_sitk(tissues)
@@ -560,27 +657,7 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
     
     InVAffine=np.linalg.inv(baseaffine)
 
-    if type(Mat4Trajectory) is np.ndarray:
-        print('Mat4Trajectory passed as an array')
-        RMat=Mat4Trajectory.copy()
-        if len(RMat.shape)==3: #multi trajectory
-            RMat=RMat[:,:,TrajectoryNumber]
-    else:
-        if TrajectoryType =='brainsight':
-            print('*'*40+'\n Reading orientation and target location directly from Brainsight export\n'+'*'*40)
-            RMat=ReadTrajectoryBrainsight(Mat4Trajectory)
-            if len(RMat.shape)==3: #multi trajectory
-                RMat=RMat[:,:,TrajectoryNumber]
-        elif TrajectoryType =='slicer':
-            inMat=read_itk_affine_transform(Mat4Trajectory)
-            if len(inMat.shape)==3: #multi trajectory
-                inMat=inMat[:,:,TrajectoryNumber]
-            #we add this as in Brainsight the needle for trajectory starts at with a vector pointing 
-            #to the feet direction , while in SlicerIGT it starts with a vector towards the head
-            print('*'*40+'\n Reading orientation and target location directly from Slicer export\n'+'*'*40)
-            RMat = itk_to_BSight(inMat)
-        else:
-            raise ValueError("Trajectory type not supported yet: "+TrajectoryType)
+    RMat=_ReadTrajectoryMatrix(Mat4Trajectory,TrajectoryType,TrajectoryNumber)
 
     print('Trajectory Matrix\n',RMat)
     Location=RMat[:3,3].tolist()
@@ -859,38 +936,15 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
                 print('Unable to reuse files, recalculating')
                 bReuseFiles=False
         if not bReuseFiles:
-            if CTType in [2,3]:
-                print('Processing ZTE/PETRA to pCT')
-                bIsPetra = CTType==3
-                with CodeTimer("CTS:L3:S1: Bias and coregistration ZTE/PETRA to T1",unit='s'):
-                    rT1,rZTE = CTZTEProcessing.BiasCorrecAndCoreg(T1Conformal_nii,
-                                                                  TMaskItk,
-                                                                  S1_file_manager,
-                                                                  ElastixOptimizer,
-                                                                  bIsPetra=bIsPetra,
-                                                                  bInvertZTE=bInvertZTE)
-                with CodeTimer("CTS:L3:S1: Conversion ZTE/PETRA to pCT",unit='s'):
-                    rCT = CTZTEProcessing.ConvertZTE_PETRA_pCT(rT1,
-                                                               rZTE,
-                                                               TMaskItk,
-                                                               S1_file_manager,
-                                                               bIsPetra=bIsPetra,
-                                                               PetraMRIPeakDistance=PetraMRIPeakDistance,
-                                                               PetraNPeaks=PetraNPeaks,
-                                                               bGeneratePETRAHistogram=bGeneratePETRAHistogram,
-                                                               PETRASlope=PETRASlope,
-                                                               PETRAOffset=PETRAOffset,
-                                                               ZTESlope=ZTESlope,
-                                                               ZTEOffset=ZTEOffset)
-                gc.collect()
-            else:
-                with CodeTimer("CTS:L3:S1: Coregistration CT to T1",unit='s'):
-                    rCT = CTZTEProcessing.CTCorreg(T1Conformal_nii,
-                                                   S1_file_manager,
-                                                   ElastixOptimizer,
-                                                   ResampleFilter,
-                                                   ResampleFilterCOMPUTING_BACKEND)
-                gc.collect()
+            rCT = _CTInT1Space(S1_file_manager,T1Conformal_nii,TMaskItk,CTType,ElastixOptimizer,
+                               bInvertZTE=bInvertZTE,
+                               PetraMRIPeakDistance=PetraMRIPeakDistance,
+                               PetraNPeaks=PetraNPeaks,
+                               bGeneratePETRAHistogram=bGeneratePETRAHistogram,
+                               PETRASlope=PETRASlope,
+                               PETRAOffset=PETRAOffset,
+                               ZTESlope=ZTESlope,
+                               ZTEOffset=ZTEOffset)
             rCTdata=rCT.get_fdata(dtype=np.float32)
             hist = np.histogram(rCTdata[rCTdata>TypeThresold],bins=15)
             print('*'*40)
@@ -1168,3 +1222,550 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
     S1_file_manager.shutdown()
 
     return FinalMask,S1_file_manager.output_files
+
+
+###############################################################################################
+# Step 1 with a master domain
+#
+# The trajectory-independent work (meshes, CT coregistration, segmentation cleanup, air regions,
+# soft tissue labels) is done once per (subject inputs, frequency, PPW, skull imaging input) on a
+# master domain in the T1W orientation, kept in <output folder>/MasterDomain_<Freq>_<PPW>_<CT>.
+# Each trajectory then extracts its beam-aligned grid from the master by a lookup per voxel and
+# only runs the steps that depend on the beam axis (trabecular layer, prefocal cleanup, focal
+# marker, CT quantization). The outputs keep the names and formats of the legacy Step 1, so
+# Step 2 and the GUI read them unchanged.
+###############################################################################################
+
+def GetSkullMaskFromSimbNIBSSTL(Frequency=None,BasePPW=None,bUseMasterDomain=None,**kargs):
+    '''
+    Generate the masks for the acoustic/viscoelastic simulations of one trajectory.
+
+    Same keyword arguments as _GetSkullMaskLegacy, plus:
+
+    Frequency, BasePPW : float, int, optional
+        Name the master domain folder (MasterDomain_<Frequency>_<PPW>_<CT input>). Without them,
+        the folder is named after SpatialStep. They do not change the computation.
+    bUseMasterDomain : bool, optional
+        False runs the legacy Step 1 (everything recomputed in the trajectory orientation).
+        Default: master domain, unless the environment variable BABELBRAIN_LEGACY_STEP1 is set.
+
+    Returns (FinalMask, output_files) as the legacy version.
+    '''
+    if not MasterDomain.IsMasterDomainEnabled(bUseMasterDomain):
+        print('Step 1 legacy mode (no master domain)')
+        return _GetSkullMaskLegacy(**kargs)
+    bound = inspect.signature(_GetSkullMaskLegacy).bind(**kargs)
+    bound.apply_defaults()
+    return _GetSkullMaskMaster(dict(bound.arguments),Frequency=Frequency,BasePPW=BasePPW)
+
+
+def _VoxelizePoints(mesh,SpatialStep):
+    '''Points filling the mesh on a lattice of 0.75 x SpatialStep (as the legacy Step 1).'''
+    if VoxelizeFilter is None:
+        return mesh.voxelized(SpatialStep*0.75,max_iter=30).fill().points.astype(np.float32)
+    return VoxelizeFilter(mesh,targetResolution=SpatialStep*0.75,GPUBackend=VoxelizeCOMPUTING_BACKEND)
+
+
+def _LabelVolume(binmask,title):
+    with CodeTimer("CTS:L3:S1: "+title,unit='s'):
+        if LabelImage is None:
+            label_img=label(binmask)
+        else:
+            label_img=LabelImage(binmask, GPUBackend=LabelImageCOMPUTING_BACKEND)
+        gc.collect()
+    return label_img
+
+
+def _LargestLabel(label_img):
+    areas=np.bincount(label_img.ravel())
+    if areas.shape[0]<2:
+        return 0
+    return int(np.argmax(areas[1:])+1)
+
+
+def _Median(data,size):
+    if MedianFilter is None:
+        return ndimage.median_filter(data.astype(np.uint8),size)
+    return MedianFilter(np.ascontiguousarray(data).astype(np.uint8),size,GPUBackend=MedianCOMPUTING_BACKEND)
+
+
+def _Resample(img,reference,**kwargs):
+    if ResampleFilter is None:
+        return processing.resample_from_to(img,reference,**kwargs)
+    return ResampleFilter(img,reference,GPUBackend=ResampleFilterCOMPUTING_BACKEND,**kwargs)
+
+
+def _MasterInputFiles(a,S1_file_manager):
+    '''Input files whose content (SHA256) a master domain depends on.'''
+    inputfilenames=S1_file_manager.input_files
+    outputfilenames=S1_file_manager.output_files
+    files={'T1W':a['T1Source_nii'],
+           'SimbNIBS':inputfilenames['SimbNIBSinput']}
+    if a['SimbNIBSType']!='charm':
+        # headreco provides the meshes directly
+        for k in ['Skin_STL','CSF_STL','Skull_STL']:
+            files[k]=outputfilenames[k]
+    if a['CT_or_ZTE_input'] is not None:
+        files['CTInput']=a['CT_or_ZTE_input']
+    if a['bSegmentBrainTissue'] and not a['bTVUS_OPERATION']:
+        files['SimbNIBSmsh']=_FindMsh(a['SimbNIBSDir'])
+    return files
+
+
+def _FindMsh(SimbNIBSDir):
+    mshfile = glob(os.path.join(SimbNIBSDir,'*.msh'))
+    if len(mshfile)!=1:
+        raise RuntimeError("There should be one (and only one) .msh file at " + SimbNIBSDir)
+    return mshfile[0]
+
+
+def _GetSkullMaskMaster(a,Frequency=None,BasePPW=None):
+    print('Starting Masking Process (master domain)')
+    TypeThresold = a['DensityThreshold'] if a['CTType']==4 else a['HUThreshold']
+
+    S1_file_manager = FileManager(simNIBS_dir = a['SimbNIBSDir'],
+                                  simbNIBS_type = a['SimbNIBSType'],
+                                  T1_fname = a['T1Source_nii'],
+                                  T1_iso_fname = a['T1Conformal_nii'],
+                                  extra_scan_fname = a['CT_or_ZTE_input'],
+                                  prefix = a['prefix'],
+                                  current_CT_type = a['CTType'],
+                                  coreg = a['CoregCT_MRI'],
+                                  current_HUT = TypeThresold,
+                                  current_pCT_range = a['ZTERange'])
+
+    T1Conformal = S1_file_manager.load_file(a['T1Conformal_nii'])
+    #sanity test to verify we have an isotropic scan
+    assert(np.allclose(np.array(T1Conformal.header.get_zooms()),np.ones(3),rtol=1e-3))
+
+    RMat=_ReadTrajectoryMatrix(a['Mat4Trajectory'],a['TrajectoryType'],a['TrajectoryNumber'])
+    print('Trajectory Matrix\n',RMat)
+
+    CTLabel=MasterDomain.CTInputLabel(a['CTType'],a['CT_or_ZTE_input'])
+    OutputDir=os.path.dirname(a['T1Conformal_nii'])
+    master_dir=os.path.join(OutputDir,MasterDomain.MasterDomainDirName(CTLabel,a['SpatialStep'],
+                                                                       Frequency=Frequency,BasePPW=BasePPW))
+    with CodeTimer("CTS:L3:S1: Checking master domain",unit='s'):
+        request=MasterDomain.MasterRequest(_MasterInputFiles(a,S1_file_manager),
+                                           MasterDomain.MasterParams(a,a['SpatialStep'],T1Conformal,a['SimbNIBSType']))
+        if a['bForceFullRecalculation']:
+            bValid,reasons,manifest=False,['full recalculation requested'],None
+        else:
+            bValid,reasons,manifest=MasterDomain.CheckMaster(master_dir,request)
+    if bValid:
+        print('Reusing master domain',master_dir)
+    else:
+        print('Building master domain',master_dir)
+        for r in reasons:
+            print('   reason:',r)
+        with CodeTimer("CTS:L3:S1: Build master domain",unit='s'):
+            manifest=_BuildMasterDomain(a,S1_file_manager,T1Conformal,master_dir,request,TypeThresold,CTLabel)
+
+    with CodeTimer("CTS:L3:S1: Extract trajectory domain",unit='s'):
+        FinalMask,outname=_ExtractTrajectoryDomain(a,S1_file_manager,T1Conformal,master_dir,manifest,RMat,TypeThresold)
+
+    # Ensure all files have been saved before moving on
+    S1_file_manager.shutdown()
+
+    # written last: an output with a record is complete and was made with this trajectory
+    MasterDomain.WriteJsonAtomic(MasterDomain.TrajectoryRecordName(outname),
+                                 {'trajectory':RMat,
+                                  'master_domain':os.path.basename(master_dir),
+                                  'master_id':manifest['master_id'],
+                                  'SpatialStep':a['SpatialStep'],
+                                  'TrabecularProportion':a['TrabecularProportion'],
+                                  'bApplyBOXFOV':a['bApplyBOXFOV'],
+                                  'FOVDiameter':a['FOVDiameter'],
+                                  'FOVLength':a['FOVLength'],
+                                  'CT_quantification':a['CT_quantification'],
+                                  'bFlipINifti':a['bFlipINifti'],
+                                  'bFlipJNifti':a['bFlipJNifti'],
+                                  'created':time.strftime('%Y-%m-%d %H:%M:%S')})
+    output_files=dict(S1_file_manager.output_files)
+    output_files['MasterDomain']=master_dir
+    return FinalMask,output_files
+
+
+def _BuildMasterDomain(a,S1_file_manager,T1Conformal,master_dir,request,TypeThresold,CTLabel):
+    '''
+    Compute the master domain: all the trajectory-independent Step 1 processing, on a grid in the
+    T1W orientation with voxels of SpatialStep. The manifest is written last, after the data files.
+    '''
+    os.makedirs(master_dir,exist_ok=True)
+    MasterDomain.InvalidateMaster(master_dir)
+
+    inputfilenames = S1_file_manager.input_files
+    outputfilenames = S1_file_manager.output_files
+    SpatialStep=a['SpatialStep']
+    CTType=a['CTType']
+    CT_or_ZTE_input=a['CT_or_ZTE_input']
+    bTVUS_OPERATION=a['bTVUS_OPERATION']
+    bForce=a['bForceFullRecalculation']
+    OutputDir=os.path.dirname(a['T1Conformal_nii'])
+    if bTVUS_OPERATION:
+        print('CTS:L3:S1: Running TVUS (Trans Spine Ultrasound Stimulation) pre-processing mode')
+
+    #################### surface meshes (cached on the content of the SimNIBS segmentation)
+    stl_files={'Skin_STL':outputfilenames['Skin_STL'],
+               'CSF_STL':outputfilenames['CSF_STL'],
+               'Skull_STL':outputfilenames['Skull_STL']}
+    tissues = S1_file_manager.load_file(inputfilenames['SimbNIBSinput'])
+    TMaskItk = S1_file_manager.nibabel_to_sitk(tissues) > 0
+    if a['SimbNIBSType']=='charm':
+        mesh_cache=MasterDomain.StageCache(os.path.join(a['SimbNIBSDir'],'babelbrain_meshes_cache.json'),'charm_meshes')
+        mesh_inputs={'SimbNIBS':inputfilenames['SimbNIBSinput']}
+        mesh_params={'bTVUS_OPERATION':bTVUS_OPERATION,
+                     'BABELBRAIN_TSUS_EXVIVO':os.environ.get('BABELBRAIN_TSUS_EXVIVO','0')}
+        bOK,why=(False,['full recalculation requested']) if bForce else mesh_cache.check(mesh_inputs,mesh_params,stl_files)
+        if bOK:
+            print('Reusing surface meshes')
+        else:
+            print('Calculating surface meshes:',', '.join(why))
+            mesh_cache.invalidate()
+            _GenerateCharmMeshes(S1_file_manager,bTVUS_OPERATION)
+            for f in stl_files.values():
+                S1_file_manager.wait_for_file(f)
+            mesh_cache.record(mesh_inputs,mesh_params,stl_files)
+    else:
+        S1_file_manager.save_file(file_data=None,filename=outputfilenames['ReuseSimbNIBS'],precursor_files=inputfilenames.values())
+
+    #################### CT-type input in T1W space (cached on content and parameters)
+    rCT=None
+    if CT_or_ZTE_input is not None:
+        ct_out=_CTInT1OutputFile(CTType,a['CoregCT_MRI'],inputfilenames,outputfilenames)
+        if CTType not in [2,3] and a['CoregCT_MRI']==0:
+            rCT = S1_file_manager.load_file(ct_out) # already in T1W space
+        else:
+            ct_cache=MasterDomain.StageCache(os.path.join(OutputDir,'babelbrain_ct_cache_%s.json' % CTLabel),'ct_in_t1')
+            ct_inputs={'T1W':a['T1Source_nii'],
+                       'CTInput':CT_or_ZTE_input,
+                       'SimbNIBS':inputfilenames['SimbNIBSinput']}
+            ct_params={k:a[k] for k in ['CTType','CoregCT_MRI','ElastixOptimizer','ZTERange','bInvertZTE',
+                                         'PetraMRIPeakDistance','PetraNPeaks','bGeneratePETRAHistogram',
+                                         'PETRASlope','PETRAOffset','ZTESlope','ZTEOffset']}
+            ct_params['T1Conformal_affine']=np.round(T1Conformal.affine,6)
+            bOK,why=(False,['full recalculation requested']) if bForce else ct_cache.check(ct_inputs,ct_params,{'CTInT1':ct_out})
+            if bOK:
+                print('Reusing',CTLabel,'in T1W space:',ct_out)
+                rCT = S1_file_manager.load_file(ct_out)
+            else:
+                print('Calculating',CTLabel,'in T1W space:',', '.join(why))
+                ct_cache.invalidate()
+                rCT = _CTInT1Space(S1_file_manager,a['T1Conformal_nii'],TMaskItk,CTType,a['ElastixOptimizer'],
+                                   bInvertZTE=a['bInvertZTE'],
+                                   PetraMRIPeakDistance=a['PetraMRIPeakDistance'],
+                                   PetraNPeaks=a['PetraNPeaks'],
+                                   bGeneratePETRAHistogram=a['bGeneratePETRAHistogram'],
+                                   PETRASlope=a['PETRASlope'],
+                                   PETRAOffset=a['PETRAOffset'],
+                                   ZTESlope=a['ZTESlope'],
+                                   ZTEOffset=a['ZTEOffset'])
+                S1_file_manager.wait_for_file(ct_out)
+                ct_cache.record(ct_inputs,ct_params,{'CTInT1':ct_out})
+        rCTdata=rCT.get_fdata(dtype=np.float32)
+        hist = np.histogram(rCTdata[rCTdata>TypeThresold],bins=15)
+        print('*'*40)
+        print_hist(hist, title="CT HU" if CTType in [1,2,3] else "Density", symbols=r"=",fg_colors="0",bg_colors="0",columns=80)
+        if CTType in [1,2,3]:
+            rCTdata[rCTdata>a['HUCapThreshold']]=a['HUCapThreshold'] #we threshold only CT-type data
+        rCT = nibabel.Nifti1Image(rCTdata, rCT.affine, rCT.header)
+
+    #################### master grid: T1W orientation, voxels of SpatialStep, covering the head
+    skull_mesh = S1_file_manager.load_file(stl_files['Skull_STL'])
+    csf_mesh = S1_file_manager.load_file(stl_files['CSF_STL'])
+    skin_mesh = S1_file_manager.load_file(stl_files['Skin_STL'])
+    with CodeTimer("CTS:L3:S1: master voxelization",unit='s'):
+        skin_grid=_VoxelizePoints(skin_mesh,SpatialStep)
+        skull_grid=_VoxelizePoints(skull_mesh,SpatialStep)
+        csf_grid=_VoxelizePoints(csf_mesh,SpatialStep)
+        gc.collect()
+
+    RT1=T1Conformal.affine[:3,:3]/np.linalg.norm(T1Conformal.affine[:3,:3],axis=0)
+    RMat4=np.eye(4)
+    RMat4[:3,:3]=RT1*SpatialStep
+    # the points filling the skin are inside its convex hull: the hull vertices give the extent
+    hull=np.asarray(skin_mesh.convex_hull.vertices,dtype=np.float64)
+    IJK=np.linalg.inv(RMat4)[:3,:3]@hull.T
+    lo=np.floor(IJK.min(axis=1)).astype(np.int64)-MasterDomain.MASTER_PAD
+    hi=np.ceil(IJK.max(axis=1)).astype(np.int64)+MasterDomain.MASTER_PAD
+    del IJK
+    shape=tuple(int(x) for x in (hi-lo+1))
+    affineM=RMat4.copy()
+    affineM[:3,3]=(RMat4@np.array([lo[0],lo[1],lo[2],1.0]))[:3]
+    print('Master domain shape',shape,'affine\n',affineM)
+
+    with CodeTimer("CTS:L3:S1: master masking",unit='s'):
+        FinalMask=MasterDomain.SplatPoints(skin_grid,affineM,shape)
+        BinMaskSkull=MasterDomain.SplatPoints(skull_grid,affineM,shape)
+        BinMaskCSF=MasterDomain.SplatPoints(csf_grid,affineM,shape)
+    del skin_grid,skull_grid,csf_grid
+    gc.collect()
+
+    air=None
+    coef=None
+    coef_affine=None
+    if CT_or_ZTE_input is None:
+        FinalMask[BinMaskSkull==1]=2 #cortical
+        FinalMask[BinMaskCSF==1]=4 #brain
+        with CodeTimer("CTS:L3:S1: final median filter ",unit='s'):
+            FinalMask=_Median(FinalMask,7)
+    else:
+        mask_nifti=nibabel.Nifti1Image(FinalMask,affine=affineM)
+        with CodeTimer("CTS:L3:S1: CT extrapol",unit='s'):
+            nCT=_Resample(rCT,mask_nifti,mode='constant',cval=float(rCTdata.min()))
+            ndataCT=np.ascontiguousarray(nCT.get_fdata(dtype=np.float32))
+            del nCT
+            if CTType in [1,2,3]:
+                ndataCT[ndataCT>a['HUCapThreshold']]=a['HUCapThreshold']
+            print('ndataCT range',ndataCT.min(),ndataCT.max())
+            if not a['bDisableCTMedianFilter']:
+                with CodeTimer("CTS:L3:S1: median filter CT/Density",unit='s'):
+                    fct=_Median(ndataCT>TypeThresold,7)
+            else:
+                fct=ndataCT>TypeThresold
+            sf2=np.round((np.ones(3)*5)/SpatialStep).astype(int)
+            with CodeTimer("CTS:L3:S1: binary closing CT/Density",unit='s'):
+                fct = BinaryClosingFilter(fct, structure=np.ones(sf2,dtype=int), GPUBackend=BinaryClosingFilterCOMPUTING_BACKEND)
+            label_img=_LabelVolume(fct!=0,"label CT")
+            nfct=label_img==_LargestLabel(label_img)
+            del label_img,fct
+            gc.collect()
+
+        with CodeTimer("CTS:L3:S1: CT/Density binary_dilation",unit='s'):
+            BinMaskCSF=ndimage.binary_dilation(BinMaskCSF,iterations=6)
+        FinalMask[BinMaskCSF]=4
+        if not bTVUS_OPERATION:
+            FinalMask[BinMaskSkull==1]=4
+        FinalMask[nfct]=2  #bone
+        #islands of skin isolated between the skull and the brain are brain tissue, except the largest one
+        label_img=_LabelVolume(FinalMask==1,"Labeling")
+        FinalMask[(label_img>0)&(label_img!=_LargestLabel(label_img))]=4
+        del label_img
+
+        # continuous CT values as cubic B-spline coefficients, only around the bone (trajectory
+        # extractions evaluate them at bone voxels)
+        with CodeTimer("CTS:L3:S1: CT B-spline coefficients",unit='s'):
+            nz=[np.nonzero(nfct.any(axis=ax))[0] for ax in [(1,2),(0,2),(0,1)]]
+            clo=np.array([max(int(v[0])-MasterDomain.HU_COEF_PAD,0) for v in nz])
+            chi=np.array([min(int(v[-1])+MasterDomain.HU_COEF_PAD+1,s) for v,s in zip(nz,shape)])
+            coef=ndimage.spline_filter(ndataCT[clo[0]:chi[0],clo[1]:chi[1],clo[2]:chi[2]],order=3,
+                                       output=np.float32,mode='mirror')
+            # float16 halves the storage; it changes interpolated values by <1 HU (ID_0082: 0.06 HU on
+            # average), below the CT quantization step
+            if np.abs(coef).max()<60000:
+                coef=coef.astype(np.float16)
+            coef_affine=affineM.copy()
+            coef_affine[:3,3]=(affineM@np.array([clo[0],clo[1],clo[2],1.0]))[:3]
+
+        if a['bExtractAirRegions'] and not bTVUS_OPERATION:
+            with CodeTimer("CTS:L3:S1: Extracting air regions",unit='s'):
+                RegionAirCT=a['RegionAirCT']
+                AirRegions=(ndataCT >= RegionAirCT[0]) & (ndataCT <= RegionAirCT[1])
+                AirRegions=_Median(AirRegions,3)
+                label_img=_LabelVolume(AirRegions==1,"label air regions")
+                AirRegions[label_img==_LargestLabel(label_img)]=0 #we turn off air around head
+                air=AirRegions!=0
+                del label_img,AirRegions
+        del ndataCT
+        gc.collect()
+
+        with CodeTimer("CTS:L3:S1: final median filter ",unit='s'):
+            FinalMask[FinalMask==2]=1
+            FinalMask=_Median(FinalMask,7)
+        FinalMask[nfct]=2
+        label_img=_LabelVolume(FinalMask==1,"Second Labeling")
+        FinalMask[(label_img>0)&(label_img!=_LargestLabel(label_img))]=4
+        del label_img,nfct
+    del BinMaskSkull,BinMaskCSF
+    gc.collect()
+
+    soft=None
+    if a['bSegmentBrainTissue'] and not bTVUS_OPERATION:
+        emptyNifti = nibabel.Nifti1Image(np.zeros(shape,np.uint8), affine=affineM)
+        with CodeTimer("CTS:L3:S1: Upscaling final tissue to recover GM and WM masks",unit='s'):
+            with tempfile.TemporaryDirectory() as tmpdirname:
+                ename=os.path.join(tmpdirname,'empty.nii.gz')
+                save_nifti(emptyNifti,ename)
+                outname = os.path.join(tmpdirname,'out.nii.gz')
+                RunMeshConv(ename,_FindMsh(a['SimbNIBSDir']),outname,SimbNINBSRoot=a['SimbNINBSRoot'])
+                soft=np.asarray(nibabel.load(outname).dataobj).astype(np.uint8)
+                soft[soft>3]=0
+                gc.collect()
+
+    #################### save
+    FinalMask=np.asarray(FinalMask,np.uint8)
+    assert np.all(np.isin(np.unique(FinalMask),[0,1,2,4])), 'unexpected master labels'
+    packed=FinalMask.copy()
+    if soft is not None:
+        packed|=(soft<<MasterDomain.SOFT_SHIFT).astype(np.uint8)
+    if air is not None:
+        packed|=(air.astype(np.uint8)<<MasterDomain.AIR_SHIFT)
+    files=[MasterDomain.LABELS_NAME,MasterDomain.HULL_NAME]
+    MasterDomain.SaveNpyAtomic(os.path.join(master_dir,MasterDomain.LABELS_NAME),packed)
+    MasterDomain.SaveNpyAtomic(os.path.join(master_dir,MasterDomain.HULL_NAME),hull)
+    if coef is not None:
+        MasterDomain.SaveNpyAtomic(os.path.join(master_dir,MasterDomain.HU_COEF_NAME),coef)
+        files.append(MasterDomain.HU_COEF_NAME)
+    # labels for visual checks, in the convention of BabelViscoInput (6/7/8 = WM/GM/CSF)
+    qa=FinalMask.copy()
+    if soft is not None:
+        qa[(FinalMask==4)&(soft>0)]=soft[(FinalMask==4)&(soft>0)]+5
+    save_nifti(nibabel.Nifti1Image(qa,affine=affineM),os.path.join(master_dir,MasterDomain.QA_LABELS_NAME))
+    del qa
+
+    geometry={'affine':affineM,
+              'shape':list(shape),
+              'has_ct':coef is not None,
+              'has_air':air is not None,
+              'has_soft_tissue':soft is not None,
+              'coef_affine':coef_affine,
+              'coef_shape':None if coef is None else list(coef.shape),
+              'coef_dtype':None if coef is None else str(coef.dtype)}
+    manifest=MasterDomain.WriteMasterManifest(master_dir,request,geometry,files)
+    print('Master domain written',master_dir)
+    return manifest
+
+
+def _ExportConeAndBox(a,S1_file_manager,RMat):
+    '''Cone of the acoustic beam and FOV box as STL files, as the legacy Step 1 exports them.'''
+    Location=RMat[:3,3].tolist()
+    R3=RMat[:3,:3]
+    CumulativeTransform=np.eye(4)
+    CumulativeTransform[:3,:3]=R3
+    CumulativeTransform[:3,3]=Location
+    try:
+        RadCone=a['TxDiam']/2*a['factorEnlargeRadius']
+        Foc=a['Foc'][0] if type(a['Foc']) is tuple else a['Foc']
+        HeightCone=np.sqrt(Foc**2-RadCone**2)
+        TransformationCone=np.eye(4)
+        TransformationCone[2,2]=-1
+        TransformationCone[0,3]=Location[0]
+        TransformationCone[1,3]=Location[1]
+        TransformationCone[2,3]=Location[2]+HeightCone
+        Cone=creation.cone(RadCone,HeightCone)
+        Cone.apply_transform(TransformationCone.copy())
+        TransformationCone=np.eye(4)
+        TransformationCone[:3,3]=-np.array(Location)
+        Cone.apply_transform(TransformationCone)
+        Cone.apply_transform(CumulativeTransform)
+        Cone.export(os.path.split(S1_file_manager.output_files['Skin_STL'])[0]+'/cone.stl')
+    except Exception as e:
+        print('Warning: unable to export cone.stl',e)
+    DimsBox=np.zeros((3))
+    DimsBox[0:2]=a['FOVDiameter']
+    DimsBox[2]+=a['FOVLength']
+    BoxFOV=creation.box(DimsBox,transform=np.eye(4))
+    BoxFOV.apply_transform(CumulativeTransform)
+    S1_file_manager.save_file(file_data=BoxFOV,filename=os.path.dirname(a['T1Conformal_nii'])+os.sep+a['prefix']+'_box_FOV.stl')
+
+
+def _ExtractTrajectoryDomain(a,S1_file_manager,T1Conformal,master_dir,manifest,RMat,TypeThresold):
+    '''
+    Beam-aligned domain of one trajectory from the master domain, and the processing that depends
+    on the beam axis. Writes the legacy Step 1 outputs. Returns (FinalMask, mask file name).
+    '''
+    geo=manifest['geometry']
+    affineM=np.array(geo['affine'],dtype=np.float64)
+    SpatialStep=a['SpatialStep']
+    CTType=a['CTType']
+    bTVUS_OPERATION=a['bTVUS_OPERATION']
+    bFlipINifti=a['bFlipINifti']
+    bFlipJNifti=a['bFlipJNifti']
+    OutputDir=os.path.dirname(a['T1Conformal_nii'])
+    prefix=a['prefix']
+    outputfilenames=S1_file_manager.output_files
+
+    Location=RMat[:3,3].tolist()
+    print('Location',Location)
+    _ExportConeAndBox(a,S1_file_manager,RMat)
+
+    hull=np.load(os.path.join(master_dir,MasterDomain.HULL_NAME))
+    box=(a['FOVDiameter'],a['FOVLength']) if a['bApplyBOXFOV'] else None
+    affineRot,shape,LocFocalPoint=MasterDomain.TrajectoryGrid(hull,RMat[:3,:3],SpatialStep,Location,box=box)
+    print('Trajectory domain shape',shape,'affine\n',affineRot)
+    if np.any(LocFocalPoint<0) or np.any(LocFocalPoint>=np.array(shape)):
+        raise ValueError('The target location %s is outside the head domain' % str(Location))
+
+    with CodeTimer("CTS:L3:S1: master lookup",unit='s'):
+        packed=MasterDomain.GatherNearest(np.load(os.path.join(master_dir,MasterDomain.LABELS_NAME)),
+                                          affineM,affineRot,shape)
+    FinalMask=packed & MasterDomain.TISSUE_MASK
+    soft=(packed>>MasterDomain.SOFT_SHIFT) & MasterDomain.SOFT_MASK if geo['has_soft_tissue'] else None
+    air=(packed>>MasterDomain.AIR_SHIFT) & 1 if geo['has_air'] else None
+    del packed
+
+    if geo['has_ct']:
+        with CodeTimer("CTS:L3:S1: CT values and quantization",unit='s'):
+            flat=np.flatnonzero(FinalMask==2)
+            coef=np.load(os.path.join(master_dir,MasterDomain.HU_COEF_NAME))
+            CTBone=MasterDomain.GatherCubic(coef,np.array(geo['coef_affine'],dtype=np.float64),affineRot,flat,shape).astype(np.float32)
+            del coef
+            nMissing=int(np.isnan(CTBone).sum())
+            if nMissing>0:
+                print('Warning: %i bone voxels without CT value, using the bone threshold' % nMissing)
+                CTBone[np.isnan(CTBone)]=TypeThresold
+            if CTType in [1,2,3]:
+                CTBone[CTBone>a['HUCapThreshold']]=a['HUCapThreshold']
+            CTBone[CTBone<TypeThresold]=TypeThresold #we cut off to avoid problems in acoustic sim
+            UniqueHU,CTIndex=MasterDomain.QuantizeCT(CTBone,a['CT_quantification'])
+            print('Unique CT/Density values',len(UniqueHU))
+            ndataCTMap=np.zeros(shape,np.uint32)
+            ndataCTMap.ravel()[flat]=CTIndex
+            del flat,CTBone,CTIndex
+            CTCalfname = OutputDir+os.sep+prefix+'CT-cal.npz'
+            S1_file_manager.save_file(file_data=None,filename=CTCalfname,UniqueHU=UniqueHU)
+            ndataCTMap,finalCTaffine=ApplyFlipping(ndataCTMap,affineRot.copy(),bFlipINifti,bFlipJNifti)
+            S1_file_manager.save_file(file_data=nibabel.Nifti1Image(ndataCTMap,finalCTaffine),filename=outputfilenames['CTfname'])
+            del ndataCTMap
+        if air is not None:
+            AirRegions,affineair=ApplyFlipping(air.astype(np.uint8),affineRot.copy(),bFlipINifti,bFlipJNifti)
+            outname=OutputDir+os.sep+prefix+'AirRegions.nii.gz'
+            save_nifti(nibabel.Nifti1Image(AirRegions,affineair),outname)
+            _rec_artifact(outname)
+
+    #we erode the bone to establish the section associated with trabecular bone
+    BinMaskBone=FinalMask==2
+    LineViewBone=BinMaskBone[LocFocalPoint[0],LocFocalPoint[1],LocFocalPoint[2]:]
+    DegreeErosion=int(np.round(LineViewBone.sum()*(1-a['TrabecularProportion'])))
+    print('DegreeErosion',DegreeErosion)
+    if DegreeErosion !=0:
+        with CodeTimer("CTS:L3:S1: trabecular erosion",unit='s'):
+            # erosion limited to the bone bounding box (plus the erosion depth): same result, less work
+            nz=[np.nonzero(BinMaskBone.any(axis=ax))[0] for ax in [(1,2),(0,2),(0,1)]]
+            sl=tuple(slice(max(int(v[0])-DegreeErosion-1,0),min(int(v[-1])+DegreeErosion+2,s)) for v,s in zip(nz,shape))
+            Trabecula=ndimage.binary_erosion(BinMaskBone[sl],iterations=DegreeErosion)
+            FinalMask[sl][Trabecula]=3 #trabecula
+    else:
+        print('*************'*4)
+        print('WARNING '*4)
+        print('Conditions indicate that the whole bone region is considered trabecular.')
+        print('Consider reducing fraction of trabecular bone in Advanced options.')
+        print('*************'*4)
+        FinalMask[BinMaskBone]=3 #trabecula
+    del BinMaskBone
+
+    FinalMask[LocFocalPoint[0],LocFocalPoint[1],LocFocalPoint[2]]=5 #focal point location
+
+    if geo['has_ct'] and not bTVUS_OPERATION:
+        with CodeTimer("CTS:L3:S1: Final cleanup of prefocal region",unit='s'):
+            MasterDomain.PrefocalCleanup(FinalMask,LocFocalPoint)
+
+    if soft is not None:
+        MaskData=FinalMask.copy()
+        sel=(FinalMask==4)&(soft>0)
+        MaskData[sel]=soft[sel]+5 #6 white matter, 7 gray matter, 8 CSF
+        del sel
+    else:
+        MaskData=FinalMask
+
+    MaskData,affineFinal=ApplyFlipping(MaskData,affineRot.copy(),bFlipINifti,bFlipJNifti)
+    mask_nifti2 = nibabel.Nifti1Image(MaskData, affine=affineFinal)
+    outname=OutputDir+os.sep+prefix+'BabelViscoInput.nii.gz'
+    S1_file_manager.save_file(file_data=mask_nifti2,filename=outname)
+
+    with CodeTimer("CTS:L3:S1: resampling T1 to mask",unit='s'):
+        T1Res=_Resample(T1Conformal,mask_nifti2,mode='constant',order=0,cval=T1Conformal.get_fdata(dtype=np.float32).min())
+        T1W_resampled_fname=OutputDir+os.sep+prefix+'T1W_Resampled.nii.gz'
+        S1_file_manager.save_file(file_data=T1Res,filename=T1W_resampled_fname)
+
+    return FinalMask,outname

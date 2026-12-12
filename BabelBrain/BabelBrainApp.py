@@ -60,6 +60,7 @@ from superqt import QLabeledDoubleRangeSlider
 
 from BuildInfo import GetBuildLabel, TitleSuffix
 from CalculateMaskProcess import CalculateMaskProcess
+import MasterDomain
 from CTZTEProcessing import ConfirmPseudoCT
 from ConvMatTransform import (
     BSight_to_itk,
@@ -1155,13 +1156,20 @@ class BabelBrain(QWidget):
             else:
                 bCalcMask = False       # chained trajectory: reload downloaded files
         elif os.path.isfile(self._outnameMask[self._TrajectoryNumber]) and os.path.isfile(self._T1W_resampled_fname[self._TrajectoryNumber]):
-            # Parent to self.Widget (the styled MainForm) so the dialog inherits
-            # the compact _FORM_QSS; self is the top-level app and carries no
-            # stylesheet of its own.
-            ret = QMessageBox.question(self.Widget,'', TR("Mask file already exists.\nDo you want to recalculate?\nSelect No to reload"), QMessageBox.Yes | QMessageBox.No)
-
-            if ret == QMessageBox.Yes:
+            if self._ExistingMaskTrajectoryChanged():
+                # same trajectory ID, different matrix (e.g. refined and re-exported):
+                # the existing mask is stale, so it is recalculated without asking
+                print('Trajectory',self.Config['ID'][self._TrajectoryNumber],
+                      'changed since its mask was calculated, recalculating')
                 bCalcMask=True
+            else:
+                # Parent to self.Widget (the styled MainForm) so the dialog inherits
+                # the compact _FORM_QSS; self is the top-level app and carries no
+                # stylesheet of its own.
+                ret = QMessageBox.question(self.Widget,'', TR("Mask file already exists.\nDo you want to recalculate?\nSelect No to reload"), QMessageBox.Yes | QMessageBox.No)
+
+                if ret == QMessageBox.Yes:
+                    bCalcMask=True
         else:
             bCalcMask = True
 
@@ -1211,6 +1219,19 @@ class BabelBrain(QWidget):
             if self._TrajectoryNumber<len(self.Config['ID'])-1:
                 self._TrajectoryNumber+=1
                 self.ExecuteTrajectory()
+
+    def _ExistingMaskTrajectoryChanged(self):
+        '''
+        True when the existing Step 1 output of the current trajectory was calculated with a
+        different trajectory matrix than the one now in the trajectory file. Outputs without a
+        trajectory record (older releases, legacy Step 1) are not considered changed.
+        '''
+        try:
+            RMat=MasterDomain.SelectTrajectory(self.ReadTrajectory(),self._TrajectoryNumber)
+        except Exception as e:
+            print('Unable to read trajectory to compare with existing mask:',e)
+            return False
+        return MasterDomain.TrajectoryMatchesRecord(self._outnameMask[self._TrajectoryNumber],RMat) is False
 
     def ReadTrajectory(self,bGetID=False,sel_fname=''):
         if len(sel_fname)>0:
@@ -2180,6 +2201,9 @@ class RunMaskGeneration(QObject):
         kargs['bFlipINifti']=self._mainApp.AcSim.FlipSteeringX
         kargs['bFlipJNifti']=self._mainApp.AcSim.FlipSteeringY
         kargs['bPlot']=False
+        # name the master domain folder (MasterDomain_<Frequency>_<PPW>_<CT input>)
+        kargs['Frequency']=Frequency
+        kargs['BasePPW']=BasePPW
         if self._mainApp.Config['bUseCT']:
             kargs['CT_or_ZTE_input']=self._mainApp.Config['CT_or_ZTE_input']
             kargs['CTType']=self._mainApp.Config['CTType']
@@ -2239,6 +2263,12 @@ class RunMaskGeneration(QObject):
                         print('Defaults - Parameter',k,'is differemt',kargs[k],getattr(self._mainApp._DefaultOptions,k))
                         bForceFullRecalculation=True
                         break
+        if bForceFullRecalculation and MasterDomain.IsMasterDomainEnabled():
+            # the master domain manifest records every parameter it depends on (and the SHA256 of
+            # the inputs), so it is rebuilt only when one of those changed; a change in a
+            # per-trajectory parameter (e.g. TrabecularProportion) then only needs the extraction
+            print('Advanced parameters changed: the master domain checks which ones require a rebuild')
+            bForceFullRecalculation=False
         kargs['bForceFullRecalculation']=bForceFullRecalculation
             
         # now we save the parameters for future comparison
