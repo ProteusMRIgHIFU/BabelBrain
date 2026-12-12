@@ -1600,12 +1600,21 @@ def _BuildMasterDomain(a,S1_file_manager,T1Conformal,master_dir,request,TypeThre
         packed|=(soft<<MasterDomain.SOFT_SHIFT).astype(np.uint8)
     if air is not None:
         packed|=(air.astype(np.uint8)<<MasterDomain.AIR_SHIFT)
-    files=[MasterDomain.LABELS_NAME,MasterDomain.HULL_NAME]
-    MasterDomain.SaveNpyAtomic(os.path.join(master_dir,MasterDomain.LABELS_NAME),packed)
-    MasterDomain.SaveNpyAtomic(os.path.join(master_dir,MasterDomain.HULL_NAME),hull)
+    data={MasterDomain.LABELS_KEY:packed,MasterDomain.HULL_KEY:hull}
     if coef is not None:
-        MasterDomain.SaveNpyAtomic(os.path.join(master_dir,MasterDomain.HU_COEF_NAME),coef)
-        files.append(MasterDomain.HU_COEF_NAME)
+        with CodeTimer("CTS:L3:S1: zeroing CT coefficients away from bone",unit='s'):
+            off=np.round(np.linalg.inv(affineM)@coef_affine[:,3]).astype(int)[:3]
+            bone=FinalMask[off[0]:off[0]+coef.shape[0],off[1]:off[1]+coef.shape[1],off[2]:off[2]+coef.shape[2]]==2
+            nOutside=int((FinalMask==2).sum())-int(bone.sum())
+            if nOutside>0:
+                print('Warning: %i bone voxels outside the CT coefficients' % nOutside)
+            kept=MasterDomain.ZeroUnusedCoefficients(coef,bone)
+            del bone
+            print('CT coefficients kept near bone: %.1f%%' % (100*kept))
+        data[MasterDomain.HU_COEF_KEY]=coef
+    with CodeTimer("CTS:L3:S1: saving master data",unit='s'):
+        files=[MasterDomain.SaveMasterData(master_dir,data)]
+    del data
     # labels for visual checks, in the convention of BabelViscoInput (6/7/8 = WM/GM/CSF)
     qa=FinalMask.copy()
     if soft is not None:
@@ -1620,7 +1629,8 @@ def _BuildMasterDomain(a,S1_file_manager,T1Conformal,master_dir,request,TypeThre
               'has_soft_tissue':soft is not None,
               'coef_affine':coef_affine,
               'coef_shape':None if coef is None else list(coef.shape),
-              'coef_dtype':None if coef is None else str(coef.dtype)}
+              'coef_dtype':None if coef is None else str(coef.dtype),
+              'hu_coef_support':None if coef is None else MasterDomain.HU_COEF_SUPPORT}
     manifest=MasterDomain.WriteMasterManifest(master_dir,request,geometry,files)
     print('Master domain written',master_dir)
     return manifest
@@ -1679,7 +1689,7 @@ def _ExtractTrajectoryDomain(a,S1_file_manager,T1Conformal,master_dir,manifest,R
     print('Location',Location)
     _ExportConeAndBox(a,S1_file_manager,RMat)
 
-    hull=np.load(os.path.join(master_dir,MasterDomain.HULL_NAME))
+    hull=MasterDomain.LoadMasterArray(master_dir,MasterDomain.HULL_KEY)
     box=(a['FOVDiameter'],a['FOVLength']) if a['bApplyBOXFOV'] else None
     affineRot,shape,LocFocalPoint=MasterDomain.TrajectoryGrid(hull,RMat[:3,:3],SpatialStep,Location,box=box)
     print('Trajectory domain shape',shape,'affine\n',affineRot)
@@ -1687,7 +1697,7 @@ def _ExtractTrajectoryDomain(a,S1_file_manager,T1Conformal,master_dir,manifest,R
         raise ValueError('The target location %s is outside the head domain' % str(Location))
 
     with CodeTimer("CTS:L3:S1: master lookup",unit='s'):
-        packed=MasterDomain.GatherNearest(np.load(os.path.join(master_dir,MasterDomain.LABELS_NAME)),
+        packed=MasterDomain.GatherNearest(MasterDomain.LoadMasterArray(master_dir,MasterDomain.LABELS_KEY),
                                           affineM,affineRot,shape)
     FinalMask=packed & MasterDomain.TISSUE_MASK
     soft=(packed>>MasterDomain.SOFT_SHIFT) & MasterDomain.SOFT_MASK if geo['has_soft_tissue'] else None
@@ -1697,7 +1707,7 @@ def _ExtractTrajectoryDomain(a,S1_file_manager,T1Conformal,master_dir,manifest,R
     if geo['has_ct']:
         with CodeTimer("CTS:L3:S1: CT values and quantization",unit='s'):
             flat=np.flatnonzero(FinalMask==2)
-            coef=np.load(os.path.join(master_dir,MasterDomain.HU_COEF_NAME))
+            coef=MasterDomain.LoadMasterArray(master_dir,MasterDomain.HU_COEF_KEY)
             CTBone=MasterDomain.GatherCubic(coef,np.array(geo['coef_affine'],dtype=np.float64),affineRot,flat,shape).astype(np.float32)
             del coef
             nMissing=int(np.isnan(CTBone).sum())

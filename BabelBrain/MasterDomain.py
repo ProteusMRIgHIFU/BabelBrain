@@ -31,11 +31,15 @@ import time
 import numpy as np
 
 # Bump when the content or layout of the master files changes: older masters are then rebuilt
-MASTER_FORMAT_VERSION = 1
+MASTER_FORMAT_VERSION = 2
 MANIFEST_NAME = 'manifest.json'
-LABELS_NAME = 'labels.npy'
-HU_COEF_NAME = 'hu_coef.npy'
-HULL_NAME = 'head_hull.npy'
+# master arrays, saved together with BabelViscoFDTD.H5pySimple (Blosc compressed)
+MASTER_DATA_NAME = 'master.h5'
+LABELS_KEY = 'labels'
+HU_COEF_KEY = 'hu_coef'
+HULL_KEY = 'head_hull'
+# files of older master formats, removed when the master is rebuilt
+OBSOLETE_FILES = ('labels.npy', 'hu_coef.npy', 'head_hull.npy')
 QA_LABELS_NAME = 'MasterLabels.nii.gz'
 TRAJECTORY_RECORD_SUFFIX = 'Step1Trajectory.json'
 
@@ -44,6 +48,11 @@ TRAJECTORY_RECORD_SUFFIX = 'Step1Trajectory.json'
 # at the bone: its boundary effect decays as 0.268**distance)
 MASTER_PAD = 4
 HU_COEF_PAD = 12
+# Coefficients farther than this (voxels, per axis) from any bone voxel of the master are set to 0
+# before saving, so they compress. Trajectory extractions evaluate the spline only at voxels whose
+# nearest master voxel n is bone; the cubic support of a point p with round(p) = n spans
+# floor(p)-1 .. floor(p)+2, inside n-2 .. n+2. One voxel more for safety.
+HU_COEF_SUPPORT = 3
 
 # Packing of the master label volume (uint8)
 #   bits 0-2: tissue  0 = water/background, 1 = skin/soft tissue, 2 = bone, 4 = brain
@@ -228,18 +237,32 @@ def WriteJsonAtomic(filename, data):
         raise
 
 
-def SaveNpyAtomic(filename, array):
-    d = os.path.dirname(os.path.abspath(filename))
-    fd, tmp = tempfile.mkstemp(prefix='.tmp_', suffix='.npy', dir=d)
+def SaveMasterData(master_dir, data):
+    '''Save the master arrays (dict) in MASTER_DATA_NAME through a temporary file and a rename.
+    Returns the file name, relative to master_dir.'''
+    from BabelViscoFDTD.H5pySimple import SaveToH5py
+    fd, tmp = tempfile.mkstemp(prefix='.tmp_', suffix='.h5', dir=master_dir)
     os.close(fd)
     try:
-        np.save(tmp, array)
+        SaveToH5py(data, tmp)
         _DefaultFileMode(tmp)
-        os.replace(tmp, filename)
+        os.replace(tmp, os.path.join(master_dir, MASTER_DATA_NAME))
     except BaseException:
         if os.path.exists(tmp):
             os.remove(tmp)
         raise
+    return MASTER_DATA_NAME
+
+
+def LoadMasterArray(master_dir, key):
+    '''One array of the master data. Only that array is read, so the caller can free each one
+    before loading the next.'''
+    from BabelViscoFDTD.H5pySimple import ReadFromH5pyStream, CloseAllH5Streams
+    fn = os.path.join(master_dir, MASTER_DATA_NAME)
+    try:
+        return ReadFromH5pyStream(fn).pop(key)
+    finally:
+        CloseAllH5Streams(fname=fn)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -329,9 +352,11 @@ def CheckMaster(master_dir, request):
 
 
 def InvalidateMaster(master_dir):
-    fn = os.path.join(master_dir, MANIFEST_NAME)
-    if os.path.isfile(fn):
-        os.remove(fn)
+    '''Remove the manifest (first step of a rebuild) and the data files of older master formats.'''
+    for name in (MANIFEST_NAME,) + OBSOLETE_FILES:
+        fn = os.path.join(master_dir, name)
+        if os.path.isfile(fn):
+            os.remove(fn)
 
 
 def WriteMasterManifest(master_dir, request, geometry, file_names):
@@ -409,16 +434,27 @@ def TrajectoryGrid(hull_points, RMat3, SpatialStep, Location, box=None):
 # ---------------------------------------------------------------------------------------------
 # Lookup kernels (numba, compiled on first use)
 # ---------------------------------------------------------------------------------------------
-_KERNELS = None
+_KERNELS = {}
 
 
-def _kernels():
-    global _KERNELS
-    if _KERNELS is not None:
-        return _KERNELS
+def _CacheKernels():
+    '''
+    Use numba's on-disk cache only where it is safe: not in a frozen app (no writable source
+    folder), and only when this module is imported as MasterDomain, as BabelBrain and its Step 1
+    worker do. A cache entry records the name of the module that wrote it, and every import name
+    shares the same cache folder: an entry written under BabelBrain.MasterDomain (tests, scripts)
+    cannot be loaded by the app, and the reverse.
+    '''
+    return __name__ == 'MasterDomain' and not getattr(sys, 'frozen', False)
+
+
+def _kernels(cache=None):
+    if cache is None:
+        cache = _CacheKernels()
+    if cache in _KERNELS:
+        return _KERNELS[cache]
     import numba as nb
-    # The on-disk cache needs writable source folders; a frozen app has neither.
-    jit = nb.njit(parallel=True, cache=not getattr(sys, 'frozen', False))
+    jit = nb.njit(parallel=True, cache=cache)
 
     @jit
     def gather_nn(src, M, out):
@@ -483,16 +519,24 @@ def _kernels():
             if x >= 0 and y >= 0 and z >= 0 and x < s0 and y < s1 and z < s2:
                 mask[x, y, z] = 1
 
-    _KERNELS = (gather_nn, gather_cubic, splat)
-    return _KERNELS
+    _KERNELS[cache] = (gather_nn, gather_cubic, splat)
+    return _KERNELS[cache]
+
+
+def _RunKernel(index, *args):
+    try:
+        return _kernels()[index](*args)
+    except ImportError as e:
+        # a cache entry written by this module under another import name (see _CacheKernels)
+        print('MasterDomain: numba cache not usable (%s), compiling without it' % e)
+        return _kernels(cache=False)[index](*args)
 
 
 def GatherNearest(src, src_affine, dst_affine, dst_shape):
     '''Nearest-neighbour lookup of src (world affine src_affine) on the grid (dst_affine, dst_shape).'''
-    gather_nn = _kernels()[0]
     M = np.ascontiguousarray(np.linalg.inv(src_affine) @ dst_affine, dtype=np.float64)
     out = np.empty(dst_shape, dtype=src.dtype)
-    gather_nn(np.ascontiguousarray(src), M, out)
+    _RunKernel(0, np.ascontiguousarray(src), M, out)
     return out
 
 
@@ -502,20 +546,32 @@ def GatherCubic(coef, coef_affine, dst_affine, flat, dst_shape):
     voxels with flat (C-order) indices flat of the grid (dst_affine, dst_shape).
     Points without full support in coef are returned as NaN.
     '''
-    gather_cubic = _kernels()[1]
     M = np.ascontiguousarray(np.linalg.inv(coef_affine) @ dst_affine, dtype=np.float64)
     out = np.empty(flat.shape[0], dtype=np.float64)
-    gather_cubic(np.ascontiguousarray(coef, dtype=np.float32), M,
-                 np.ascontiguousarray(flat, dtype=np.int64), int(dst_shape[1]), int(dst_shape[2]), out)
+    _RunKernel(1, np.ascontiguousarray(coef, dtype=np.float32), M,
+               np.ascontiguousarray(flat, dtype=np.int64), int(dst_shape[1]), int(dst_shape[2]), out)
     return out
+
+
+def ZeroUnusedCoefficients(coef, bone, margin=HU_COEF_SUPPORT):
+    '''
+    Set to 0, in place, the coefficients farther than margin voxels (per axis) from the bone mask
+    (boolean, same grid as coef). Values evaluated at bone voxels do not change, and the zeros
+    compress (ID_0082: 86% of the coefficients). Returns the fraction kept.
+    '''
+    from scipy import ndimage
+    keep = bone.astype(np.uint8)
+    for ax in range(3):  # cube dilation as three 1D maximum filters
+        keep = ndimage.maximum_filter1d(keep, 2 * margin + 1, axis=ax, mode='constant', cval=0)
+    coef[keep == 0] = 0
+    return float(keep.mean())
 
 
 def SplatPoints(points, affine, shape):
     '''uint8 mask of the grid (affine, shape) with the voxels nearest to the points set to 1.'''
-    splat = _kernels()[2]
     mask = np.zeros(shape, np.uint8)
     M = np.ascontiguousarray(np.linalg.inv(affine), dtype=np.float64)
-    splat(np.ascontiguousarray(points), M, mask)
+    _RunKernel(2, np.ascontiguousarray(points), M, mask)
     return mask
 
 
