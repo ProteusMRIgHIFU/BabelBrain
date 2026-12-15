@@ -9,8 +9,10 @@ from matplotlib.figure import Figure
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QSizePolicy,
@@ -33,6 +35,7 @@ class PyVistaPlotWidget(QWidget):
         focal_spot=None,
         focal_spot_label="Focal Spot",
         outplane_z=None,
+        element_subsets=None,
         parent=None,
     ):
         super().__init__(parent)
@@ -153,12 +156,16 @@ class PyVistaPlotWidget(QWidget):
             display_sub_elems['edge_color'] = "black"
             display_sub_elems['line_width'] = 1
 
-        self.plotter.add_mesh(
+        self.tx_actor = self.plotter.add_mesh(
             mesh,
             color="venetian_red",
             label="Transducer Elements",
             **display_sub_elems,
         )
+        # Element subsets ({name: [first, last]}) that can be shown on their own, the mesh stores the same number of faces per element
+        self._element_subsets = element_subsets or {}
+        self._tx_mesh, self._tx_display, self._subset_actor = mesh, display_sub_elems, None
+        self._faces_per_element = mesh.n_cells // len(tx["elemcenter"])
 
         self.plotter.add_points(
             np.array([[0.0, 0.0, 0.0]]),
@@ -215,6 +222,12 @@ class PyVistaPlotWidget(QWidget):
         if self.outplane_actor is not None:
             self._legend_entries.append((self.outplane_actor, "Out-plane", "steelblue"))
         self._update_legend()
+
+        # Element subset selector, placed by the dialog in the title row so the toolbar keeps its width
+        if self._element_subsets:
+            self.subset_combo = QComboBox()
+            self.subset_combo.addItems(["All Elements", *self._element_subsets])
+            self.subset_combo.currentTextChanged.connect(self._show_subset)
 
         self._set_xz_view()
 
@@ -409,6 +422,18 @@ class PyVistaPlotWidget(QWidget):
             loc="upper left",
         )
 
+    def _show_subset(self, name):
+        """Show only the elements of the selected subset, all elements if none is selected"""
+        if self._subset_actor is not None:
+            self.plotter.remove_actor(self._subset_actor, render=False)
+            self._subset_actor = None
+        self.tx_actor.SetVisibility(name not in self._element_subsets)
+        if name in self._element_subsets:
+            first, last = self._element_subsets[name]
+            cells = np.arange(first * self._faces_per_element, (last + 1) * self._faces_per_element)
+            self._subset_actor = self.plotter.add_mesh(self._tx_mesh.extract_cells(cells), color="venetian_red", **self._tx_display)
+        self.plotter.render()
+
     def _toggle_actor(self, actor, checked):
         actor.SetVisibility(checked)
         self._update_legend()
@@ -453,6 +478,7 @@ class TransducerVerificationDialog(QDialog):
         focal_spot=None,
         focal_spot_label="Focal Spot",
         outplane_z=None,
+        element_subsets=None,
         parent=None,
     ):
         super().__init__(parent)
@@ -464,10 +490,12 @@ class TransducerVerificationDialog(QDialog):
         )
 
         self.resize(1200, 700)
-        self.setMinimumSize(1000, 600)
+        self.setMinimumSize(1100, 600) # wide enough for every geometry toolbar checkbox
 
         main_layout = QVBoxLayout(self)
         plots_layout = QHBoxLayout()
+        # Both titles share the height of the element subset selector so the plotting areas stay aligned
+        self._title_height = QComboBox().sizeHint().height() if element_subsets else 0
 
         self.geometry_plot = PyVistaPlotWidget(
             tx=tx_data,
@@ -476,10 +504,11 @@ class TransducerVerificationDialog(QDialog):
             focal_spot=focal_spot,
             focal_spot_label=focal_spot_label,
             outplane_z=outplane_z,
+            element_subsets=element_subsets,
         )
         self.image_canvas = self._create_image_plot(acoustic_slice, grid_info)
 
-        geometry_container = self._wrap_widget(self.geometry_plot, "Transducer Geometry")
+        geometry_container = self._wrap_widget(self.geometry_plot, "Transducer Geometry", getattr(self.geometry_plot, "subset_combo", None))
 
         (image_container, self.image_plot_widget) = self._wrap_plot(
             self.image_canvas,
@@ -543,6 +572,7 @@ class TransducerVerificationDialog(QDialog):
         font = title_label.font()
         font.setBold(True)
         title_label.setFont(font)
+        title_label.setMinimumHeight(self._title_height)
 
         plot_widget = PlotWidget(canvas)
 
@@ -551,7 +581,7 @@ class TransducerVerificationDialog(QDialog):
 
         return container, plot_widget
 
-    def _wrap_widget(self, widget, title):
+    def _wrap_widget(self, widget, title, title_widget=None):
         container = QWidget()
 
         layout = QVBoxLayout(container)
@@ -564,8 +594,14 @@ class TransducerVerificationDialog(QDialog):
         font = title_label.font()
         font.setBold(True)
         title_label.setFont(font)
+        title_label.setMinimumHeight(self._title_height)
 
-        layout.addWidget(title_label)
+        # Title stays centred, an optional widget (element subset selector) sits on its right
+        title_row = QGridLayout()
+        title_row.addWidget(title_label, 0, 0)
+        if title_widget is not None:
+            title_row.addWidget(title_widget, 0, 0, Qt.AlignmentFlag.AlignRight)
+        layout.addLayout(title_row)
         layout.addWidget(widget, stretch=1)
 
         return container
