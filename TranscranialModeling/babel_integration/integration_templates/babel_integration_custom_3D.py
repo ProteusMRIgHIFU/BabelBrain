@@ -33,6 +33,9 @@ class SimulationConditions(babel_integration_focused_array.SimulationConditions)
         super().__init__(**kargs)
         self._element_normals = element_normals
         self._element_properties = element_properties
+        # Elements need not be equidistant from the focus, so always phase them from the focus, as the water run does
+        if self._XSteering == 0.0 and self._YSteering == 0.0 and self._ZSteering == 0.0:
+            self._XSteering = 1e-6
 
     def GenTx(self, PPWSurface=None):
         coordinate_keys = ('R', 'Theta', 'Phi') if self._coordinate_system == 'spherical' else ('X', 'Y', 'Z')
