@@ -162,10 +162,14 @@ class PyVistaPlotWidget(QWidget):
             label="Transducer Elements",
             **display_sub_elems,
         )
-        # Element subsets ({name: [first, last]}) that can be shown on their own, the mesh stores the same number of faces per element
+        # Element subsets ({name: [first, last]}) that can be shown on their own, with the first mesh face of each element
+        # (rings of annular arrays have different numbers of faces, other elements all have the same number)
         self._element_subsets = element_subsets or {}
         self._tx_mesh, self._tx_display, self._subset_actor = mesh, display_sub_elems, None
-        self._faces_per_element = mesh.n_cells // len(tx["elemcenter"])
+        if "RingFaceDisplay" in tx:
+            self._element_face_starts = np.cumsum([0] + [len(ring_faces) for ring_faces in tx["RingFaceDisplay"]])
+        else:
+            self._element_face_starts = np.arange(len(tx["elemcenter"]) + 1) * (mesh.n_cells // len(tx["elemcenter"]))
 
         self.plotter.add_points(
             np.array([[0.0, 0.0, 0.0]]),
@@ -430,7 +434,7 @@ class PyVistaPlotWidget(QWidget):
         self.tx_actor.SetVisibility(name not in self._element_subsets)
         if name in self._element_subsets:
             first, last = self._element_subsets[name]
-            cells = np.arange(first * self._faces_per_element, (last + 1) * self._faces_per_element)
+            cells = np.arange(self._element_face_starts[first], self._element_face_starts[last + 1])
             self._subset_actor = self.plotter.add_mesh(self._tx_mesh.extract_cells(cells), color="venetian_red", **self._tx_display)
         self.plotter.render()
 

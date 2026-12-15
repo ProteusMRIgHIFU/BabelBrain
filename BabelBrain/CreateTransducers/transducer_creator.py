@@ -363,6 +363,8 @@ class CustomTransducer:
         self._validate_elements(tx_params)                                                                      # sets: self.elements
         self._validate_custom_3D(tx_params)                                                                     # sets: self.element_properties, self.element_normals, self.element_subsets, ...
         self._validate_annular_array(tx_params)                                                                       # sets: self.rings
+        if self.geometry_type != "simple_focused":
+            self._validate_element_subsets(tx_params)                                                           # sets: self.element_subsets
         self._validate_outplane_distances(tx_params)                                                            # sets: self.distance_tx_bottom_to_outplane, self.distance_outplane_to_focus
         self._validate_steering(tx_params)                                                                      # sets: self.xsteering_limits, self.ysteering_limits, self.zsteering_limits
         self._validate_mechanical_adjustment(tx_params)                                                         # sets: self.xy_mech_limits
@@ -765,8 +767,8 @@ class CustomTransducer:
     
     def _validate_element_subsets(self, tx_params: dict) -> None:
         """
-        Validates the optional element subsets of a multi-element transducer, the subsets of elements
-        that can be selected in BabelBrain as [first, last] element index. Requires self.num_elements.
+        Validates the optional element subsets of a multi-element transducer, the subsets of elements (rings for
+        annular arrays) that can be selected in BabelBrain as [first, last] element index. Requires self.num_elements.
 
         Args:
             tx_params (dict): Raw transducer parameters loaded from yaml file.
@@ -787,12 +789,12 @@ class CustomTransducer:
 
     def _validate_custom_3D(self, tx_params: dict) -> None:
         """
-        Validates the custom_3D element_properties (type and dimensions), normals and optional element_subsets
-        and distance_backplane_to_focus parameters.
+        Validates the custom_3D element_properties (type and dimensions), normals and optional
+        distance_backplane_to_focus parameters.
         Elements are relative to the focal spot (origin), with the transducer at z > 0 emitting towards -z.
 
         Sets:
-            self.element_properties, self.element_normals, self.element_subsets, self.element_size,
+            self.element_properties, self.element_normals, self.element_size,
             self.focal_length (origin to device back plane, distance_backplane_to_focus) and self.aperture_size
         """
         if self.geometry_type != "custom_3D":
@@ -857,8 +859,6 @@ class CustomTransducer:
         else:
             self.element_normals = {'X': normals[:, 0].tolist(), 'Y': normals[:, 1].tolist(), 'Z': normals[:, 2].tolist()}
 
-        # Validate element subsets
-        self._validate_element_subsets(tx_params)
 
         # Distance from the focal spot to the closest element edge, from the meshed element surfaces (placed at -z)
         self.closest_element_distance = -float(generate_array_3d_tx(max(self.frequencies), positions, normals, self.num_elements, dict(self.element_properties), ppw_surface=4)['VertDisplay'][:, 2].max())
@@ -872,7 +872,7 @@ class CustomTransducer:
         self.aperture_size = float(2*np.linalg.norm(positions[:, :2], axis=1).max() + self.element_size)
         if self.aperture_size / 2 >= self.focal_length:
             raise YAMLParameterError(f"Transducer radius ({self.aperture_size/2:.4g} m) must be smaller than the distance from the focal spot to the device back plane ({self.focal_length:.4g} m)", full_key='elements')
-        print(f"Transducer focal_length: {self.focal_length} m, aperture_size: {self.aperture_size} m, element subsets: {self.element_subsets}")
+        print(f"Transducer focal_length: {self.focal_length} m, aperture_size: {self.aperture_size} m")
 
     def _validate_annular_array(self, tx_params: dict) -> None:
         """

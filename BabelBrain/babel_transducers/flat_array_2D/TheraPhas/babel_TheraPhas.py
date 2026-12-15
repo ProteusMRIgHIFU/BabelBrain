@@ -5,12 +5,11 @@ import time
 from multiprocessing import Process,Queue
 
 import numpy as np
-from BabelViscoFDTD.H5pySimple import ReadFromH5py
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from babel_transducers.flat_array_2D.TheraPhas.TheraPhas_form import TheraPhasForm
 from babel_transducers.transducer_templates import babel_flat_array_2D_tx
+from babel_transducers.transducer_templates.babel_base_tx import AddTxSet
 from CalculateFieldProcess import CalculateFieldProcess
 from GUIComponents.ScrollBars import ScrollBars as WidgetScrollBars
 from Utils.paths import resource_path
@@ -59,22 +58,6 @@ class TheraPhas(babel_flat_array_2D_tx.FlatArray2DTx):
     def _CreateAcousticWorker(self):
         return RunAcousticSim(self._MainApp)
     
-    def _PromptReuseOrRecalc(self):
-        recalc_requested = super()._PromptReuseOrRecalc()
-        
-        if recalc_requested:
-            return True
-        
-        Skull=ReadFromH5py(self._FullSolName[0])
-        TxSet = Skull['TxSet']
-        if type(TxSet) is bytes:
-            TxSet=TxSet.decode("utf-8")
-        index = self.Widget.SelTxSetDropDown.findText(TxSet, Qt.MatchFixedString)
-        if index >= 0:
-            self.Widget.SelTxSetDropDown.setCurrentIndex(index)
-            
-        return False
-
 class RunAcousticSim(babel_flat_array_2D_tx.RunAcousticSim):
 
     def __init__(self,mainApp,bDryRun=False):
@@ -100,7 +83,6 @@ class RunAcousticSim(babel_flat_array_2D_tx.RunAcousticSim):
         ZSteering=self._mainApp.AcSim.Widget.ZSteeringSpinBox.value()/1e3  
         ##############
         RotationZ=self._mainApp.AcSim.Widget.ZRotationSpinBox.value()
-        TxSet = self._mainApp.AcSim.Widget.SelTxSetDropDown.currentText()
 
         Frequencies = [self._mainApp._Frequency]
 
@@ -120,6 +102,7 @@ class RunAcousticSim(babel_flat_array_2D_tx.RunAcousticSim):
         kargs["element_size"] = self._mainApp.AcSim.Config["ElementSize"]
         kargs["distance_tx_bottom_to_outplane"] = self._mainApp.AcSim.Config["DistanceTxBottomToOutplane"]
         kargs["Aperture"] = self._mainApp.AcSim.Config["TxDiam"]
+        AddTxSet(self._mainApp,kargs)
         kargs['COMPUTING_BACKEND']=COMPUTING_BACKEND
         kargs['basePPW']=basePPW
         kargs['basedir']=basedir
@@ -130,7 +113,6 @@ class RunAcousticSim(babel_flat_array_2D_tx.RunAcousticSim):
         kargs['YSteering']=YSteering
         kargs['ZSteering']=ZSteering
         kargs['RotationZ']=RotationZ
-        kargs['TxSet']=TxSet
         # GUI Y stays as typed; flip Y in the solver for Brainsight trajectories.
         # kargs['bFlipSteeringY']= self._mainApp.AcSim.FlipSteeringY
         # if kargs['bFlipSteeringY']:

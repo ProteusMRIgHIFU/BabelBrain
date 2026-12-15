@@ -148,8 +148,8 @@ class BabelFTD_Simulations(BabelFTD_Simulations_BASE):
                                     RotationZ=self._RotationZ,
                                     Aperture=self._Aperture, # m, aperture of the Tx, used tof calculated cross section area entering the domain
                                     FocalLength=self._focal_length,
-                                    elements=self._elements,
-                                    num_elements=self._num_elements,
+                                    elements=self.SelectTxSet(self._elements),
+                                    num_elements=len(self.SelectTxSet(range(self._num_elements))),
                                     element_size=self._original_element_size,
                                     coordinate_system=self._coordinate_system,
                                     **kargs)

@@ -9,7 +9,7 @@ from BabelViscoFDTD.H5pySimple import ReadFromH5py
 from PySide6.QtCore import QObject, Signal, Slot
 from PySide6.QtWidgets import QMessageBox
 
-from babel_transducers.transducer_templates.babel_base_tx import BabelBaseTx
+from babel_transducers.transducer_templates.babel_base_tx import BabelBaseTx, AddTxSet, RestoreTxSet
 from CalculateFieldProcess import CalculateFieldProcess
 from GUIComponents.ScrollBars import ScrollBars as WidgetScrollBars
 
@@ -99,6 +99,7 @@ class FocusedAnnularArrayTx(BabelBaseTx):
 
         if ret == QMessageBox.Yes:
             return True
+        RestoreTxSet(self.Widget,Skull)
         self.Widget.TPODistanceSpinBox.setValue(TPO*1e3)
         self.Widget.XMechanicSpinBox.setValue(Skull['TxMechanicalAdjustmentX']*1e3)
         self.Widget.YMechanicSpinBox.setValue(Skull['TxMechanicalAdjustmentY']*1e3)
@@ -184,6 +185,7 @@ class RunAcousticSim(QObject):
         kargs['FocalLength']=self._mainApp.AcSim.Config['FocalLength']
         kargs['InDiameters']=np.array(self._mainApp.AcSim.Config['InDiameters'])
         kargs['OutDiameters']=np.array(self._mainApp.AcSim.Config['OutDiameters'])
+        AddTxSet(self._mainApp,kargs)
         kargs['zLengthBeyonFocalPointWhenNarrow']=self._mainApp.AcSim.Widget.MaxDepthSpinBox.value()/1e3
         kargs|=self._mainApp.CommomAcOptions()
        

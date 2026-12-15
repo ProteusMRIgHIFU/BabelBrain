@@ -76,6 +76,29 @@ def CalcVolumetricMetrics(Data,voxelsize,Threshold=0.5):
         # print(Res)
         return Res
 
+def AddTxSet(mainApp,kargs):
+    '''
+    Passes the Tx Elements Set selected in the form (TxSet) and the transducer element subsets
+    (ElementSubsets, {name: [first, last]}) on to the simulation, which keeps all elements and
+    simulates only the selected set. TxSet is saved with the results.
+    '''
+    if hasattr(mainApp.AcSim.Widget,'SelTxSetDropDown'):
+        kargs['TxSet']=mainApp.AcSim.Widget.SelTxSetDropDown.currentText()
+        kargs['element_subsets']=mainApp.AcSim.Config.get('ElementSubsets') or {}
+
+def RestoreTxSet(widget,Skull):
+    '''
+    Selects the Tx Elements Set saved with reloaded acoustic results (Skull['TxSet']), if the form has one.
+    '''
+    if 'TxSet' not in Skull or not hasattr(widget,'SelTxSetDropDown'):
+        return
+    TxSet=Skull['TxSet']
+    if type(TxSet) is bytes:
+        TxSet=TxSet.decode("utf-8")
+    index=widget.SelTxSetDropDown.findText(TxSet,Qt.MatchFixedString)
+    if index >= 0:
+        widget.SelTxSetDropDown.setCurrentIndex(index)
+
 #Main Tx base class
 class BabelBaseTx(QWidget):
     def __init__(self,parent=None,MainApp=None,tx_config_file=None,step_2_form=None):
