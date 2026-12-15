@@ -1216,12 +1216,12 @@ class BabelBrain(QWidget):
             MultiYaml = os.path.join(self.Config['OutputFilesPath'],'_mod_'+os.path.split(self.Config['Mat4Trajectory'])[1])
         newFName=os.path.join(self.Config['OutputFilesPath'],'_mod_'+os.path.split(prevName)[1])
         # with a multi-trajectory yaml (slicer), this trajectory's file may not exist yet and throw an error
+        # bUseModified only selects the file to update (to keep corrections of the other trajectories, #150)
         bUseModified=self._bTrajAlreadyModified and os.path.isfile(newFName)
 
-        if bUseModified:
-            OrigTraj=self.ReadTrajectory(sel_fname=newFName)
-        else:
-            OrigTraj=self.ReadTrajectory()
+        # the correction (AdjustmentInRAS) is relative to the original target, so the pose to correct
+        # must always come from the original trajectory, otherwise each export accumulates it again (#167)
+        OrigTraj=self.ReadTrajectory()
         if len(OrigTraj.shape)==3:
             OrigTraj=OrigTraj[:,:,Ntraj]
         OrigTraj[0,3]-=CorR
@@ -1259,8 +1259,9 @@ class BabelBrain(QWidget):
                 f.write(outString)
             if MultiYaml is not None:
                 # keep entries of trajectories already exported
-                with open(MultiYaml) as f:
-                    multi=yaml.safe_load(f)
+                if os.path.isfile(MultiYaml):
+                    with open(MultiYaml) as f:
+                        multi=yaml.safe_load(f)
                 multi[self.Config['ID'][Ntraj]]=newFName
                 with open(MultiYaml,'w') as f:
                     yaml.dump(multi,f)
