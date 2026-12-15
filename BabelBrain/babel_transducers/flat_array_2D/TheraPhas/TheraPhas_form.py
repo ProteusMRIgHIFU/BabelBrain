@@ -12,6 +12,7 @@ from GUIComponents.TxPanelBase import (
     make_button,
     form_row,
 )
+from Localization import TR
 from PySide6.QtWidgets import QCheckBox
 
 
@@ -25,7 +26,7 @@ class TheraPhasForm(TxPanelBase):
         lay.setSpacing(3)
 
         # Tx element set
-        self.MultifocusLabel = make_label("Tx Elements Set",
+        self.MultifocusLabel = make_label(TR("Tx Elements Set"),
                                           name="MultifocusLabel")
         self.SelTxSetDropDown = make_combo(
             "SelTxSetDropDown", items=["Total", "Sector1", "Sector2"])
@@ -61,7 +62,7 @@ class TheraPhasForm(TxPanelBase):
             "0.0", name="DistanceSkinLabel", bold=True, color=LABEL_BLUE)
         self.DistanceSkinLabel.setMinimumWidth(60)
         lay.addLayout(form_row(
-            make_label("Distance device\nto target (mm) :"),
+            make_label(TR("Distance device\nto target (mm) :")),
             self.DistanceSkinLabel))
 
         lay.addSpacing(2)

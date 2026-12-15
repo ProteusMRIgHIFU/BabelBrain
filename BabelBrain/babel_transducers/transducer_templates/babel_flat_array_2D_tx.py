@@ -6,10 +6,10 @@ import time
 from multiprocessing import Process,Queue
 
 import numpy as np
-from BabelViscoFDTD.H5pySimple import ReadFromH5py
+from BabelViscoFDTD.H5pySimple import ReadFromH5pyStream
 from PySide6.QtCore import Signal, Slot, QObject, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
-
+from Localization import TR
 from babel_transducers.transducer_templates.babel_base_phase_array_tx import BabelBasePhaseArray
 from babel_transducers.transducer_templates.babel_base_tx import AddTxSet, RestoreTxSet
 from CalculateFieldProcess import CalculateFieldProcess
@@ -80,7 +80,7 @@ class FlatArray2DTx(BabelBasePhaseArray):
 
     def _PromptReuseOrRecalc(self):
         #we can use the first entry, this is valid for all files in the list
-        Skull=ReadFromH5py(self._FullSolName[0])
+        Skull=ReadFromH5pyStream(self._FullSolName[0])
         XSteering=Skull['XSteering']
         YSteering=Skull['YSteering']
         ZSteering=Skull['ZSteering']
@@ -91,7 +91,7 @@ class FlatArray2DTx(BabelBasePhaseArray):
 
         DistanceSkin =  -Skull['TxMechanicalAdjustmentZ']*1e3
 
-        ret = QMessageBox.question(self,'', "Acoustic sim files already exist with:.\n"+
+        ret = QMessageBox.question(self,'', TR("Acoustic sim files already exist with:.\n")+
                                 "XSteering=%3.2f\n" %(XSteering*1e3)+
                                 "YSteering=%3.2f\n" %(YSteering*1e3)+
                                 "ZSteering=%3.2f\n" %(ZSteering*1e3)+
@@ -99,7 +99,7 @@ class FlatArray2DTx(BabelBasePhaseArray):
                                 "TxMechanicalAdjustmentX=%3.2f\n" %(Skull['TxMechanicalAdjustmentX']*1e3)+
                                 "TxMechanicalAdjustmentY=%3.2f\n" %(Skull['TxMechanicalAdjustmentY']*1e3)+
                                 "DistanceSkin=%3.2f\n" %(DistanceSkin)+
-                                "Do you want to recalculate?\nSelect No to reload",
+                                TR("Do you want to recalculate?\nSelect No to reload"),
             QMessageBox.Yes | QMessageBox.No)
 
         if ret == QMessageBox.Yes:

@@ -10,6 +10,8 @@ try:
 except Exception:
     def _rec_artifact(_p, **_k):
         return _p
+# Faster .nii.gz writing (see FastGzip.py)
+from FastGzip import save_nifti
 from collections import UserDict
 
 from PySide6.QtWidgets import (QApplication, QWidget,QGridLayout,
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (QApplication, QWidget,QGridLayout,
                 QErrorMessage, QMessageBox,QDialogButtonBox,QLabel,QTableWidgetItem,
                 QTabWidget)
 from PySide6.QtCore import QFile,Slot,QObject,Signal,QThread,Qt
+from Localization import TR
 from PySide6 import QtCore,QtWidgets
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtGui import QPalette, QTextCursor,QColor
@@ -41,7 +44,7 @@ import time
 import yaml
 import json
 from ThermalModeling.CalculateTemperatureEffects import GetThermalOutName
-from BabelViscoFDTD.H5pySimple import ReadFromH5py, SaveToH5py
+from BabelViscoFDTD.H5pySimple import ReadFromH5pyStream, CloseAllH5Streams
 from .CalculateThermalProcess import CalculateThermalProcess
 import pandas as pd
 import platform
@@ -239,22 +242,25 @@ class Babel_Thermal(QWidget):
         self._SetupResultsTable(w,bMergedResults)
 
     def _SetupResultsTable(self, w,bMergedResults):
-        Ids=['Isppa at target (W/cm2):']
+        # Row captions are display-only. The near-identical wording used for the
+        # CSV/Brainsight export in _ExportSummary is deliberately NOT translated:
+        # those headers are consumed by downstream tools and stay English.
+        Ids=[TR('Isppa at target (W/cm2):')]
         if bMergedResults:
-            Ids+=['Max. Isppa (W/cm2):',
-                 'Max. Ispta (W/cm2):']
+            Ids+=[TR('Max. Isppa (W/cm2):'),
+                 TR('Max. Ispta (W/cm2):')]
         else:
-            Ids+=['Req. Isppa water (W/cm2):',
-                  'Ispta (W/cm2):']
-        Ids+=['Ispta at target (W/cm2):',
-             'Adjustment in RAS T1W space:',
-             'Max. temp. target ('+"\u2103"+') - CEM43:',
-             'Max. temp. brain ('+"\u2103"+') - CEM43:',
-             'Max. temp. skin ('+"\u2103"+') - CEM43:',
-             'Max. temp. skull ('+"\u2103"+') - CEM43:',
-             'Mechanical index:']
+            Ids+=[TR('Req. Isppa water (W/cm2):'),
+                  TR('Ispta (W/cm2):')]
+        Ids+=[TR('Ispta at target (W/cm2):'),
+             TR('Adjustment in RAS T1W space:'),
+             TR('Max. temp. target (\u2103) - CEM43:'),
+             TR('Max. temp. brain (\u2103) - CEM43:'),
+             TR('Max. temp. skin (\u2103) - CEM43:'),
+             TR('Max. temp. skull (\u2103) - CEM43:'),
+             TR('Mechanical index:')]
         if not bMergedResults:
-             Ids+=['Distance from MTB to MTT (mm):']
+             Ids+=[TR('Distance from MTB to MTT (mm):')]
         bg_color = w.tableWidget.parent().palette().color(w.backgroundRole())
         text_color = w.tableWidget.parent().palette().color(w.foregroundRole())
         table_palette = w.tableWidget.palette()
@@ -660,6 +666,7 @@ class Babel_Thermal(QWidget):
         self._bRecalculated=True
         self._ThermalResults=[]
         if bCalcFields:
+            CloseAllH5Streams()
             # Capture everything the worker needs from Step 2 for THIS trajectory
             # up front (case file, refocus selection, device extra-data), so the
             # off-thread worker never reads AcSim's live/active state.
@@ -721,7 +728,7 @@ class Babel_Thermal(QWidget):
         if 'BABEL_PYTEST' not in os.environ:
             msgBox = QMessageBox()
             msgBox.setIcon(QMessageBox.Critical)
-            msgBox.setText("There was an error in execution -\nconsult log window for details")
+            msgBox.setText(TR("There was an error in execution -\nconsult log window for details"))
             msgBox.exec()
         else:
             #this will unblock for PyTest
@@ -1239,7 +1246,7 @@ class Babel_Thermal(QWidget):
                     _extent=[xSign*vp['hvec'].min(),xSign*vp['hvec'].max(),vp['vvec'].max(),vp['vvec'].min()]
                     self._IntensityIm=static_ax1.imshow(IntensityMap,extent=_extent,
                             cmap=plt.cm.jet)
-                    static_ax1.set_title('Isppa (W/cm$^2$)')
+                    static_ax1.set_title(TR('Isppa (W/cm$^2$)'))
                     plt.colorbar(self._IntensityIm,ax=static_ax1)
                     if not self._MainApp.Config['bForceHomogenousMedium']:
                         self._contour1=static_ax1.contour(self._XX*xSign,self._ZZ,self._SlicePlane(AcSimMask,SelY,axis).T,crlims,colors ='y',linestyles = ':')
@@ -1249,7 +1256,7 @@ class Babel_Thermal(QWidget):
 
                     self._ThermalIm=static_ax2.imshow(Tmap.T,
                             extent=_extent,cmap=plt.cm.jet,vmin=BaselineTemperature)
-                    static_ax2.set_title('Temperature ($^{\circ}$C)')
+                    static_ax2.set_title(TR('Temperature ($^{\circ}$C)'))
                     static_ax2.set_xlabel(vp['hlabel'])
                     static_ax2.set_ylabel(vp['vlabel'])
 
@@ -1279,13 +1286,15 @@ class Babel_Thermal(QWidget):
                         
                     else:
                         self._TempPlot=static_ax1.plot(timevec,AdjustedTemp.T)
-                    static_ax1.set_xlabel('time (s)')
-                    static_ax1.set_ylabel('temperature (degrees C)')
-                    leg=['Skin','Brain','Skull']
+                    static_ax1.set_xlabel(TR('time (s)'))
+                    static_ax1.set_ylabel(TR('temperature (degrees C)'))
+                    leg=[TR('Skin'),
+                         TR('Brain'),
+                         TR('Skull')]
                     if bShowingMerged:
                         leg+=self._MainApp.Config['ID']
                     else:
-                        leg.append('Target')
+                        leg.append(TR('Target'))
                     leg=static_ax1.legend(leg, bbox_to_anchor=(1.01, 1), loc=2, borderaxespad=0.)
                     self._static_ax1=static_ax1
                     self._figIntThermalFields.set_facecolor(self._MainApp._BackgroundColorFigures)
@@ -1311,14 +1320,20 @@ class Babel_Thermal(QWidget):
                                 self._ListMarkers.append(self._static_ax1.plot(hvec[tl[haxis]],vvec[tl[vaxis]],'k+',markersize=18)[0])
                                 self._ListMarkers.append(self._static_ax2.plot(hvec[tl[haxis]],vvec[tl[vaxis]],'k+',markersize=18,)[0])
 
-                    for k,kl in zip(['mSkin','mBrain','mSkull'],['MTS','MTB','MTC']):
+                    # keys are internal; the acronyms are drawn on the plot
+                    for k,kl in zip(['mSkin','mBrain','mSkull'],
+                                    [TR('MTS'),
+                                     TR('MTB'),
+                                     TR('MTC')]):
                         if SelY == DataThermal[k][axis]:
                             self._ListMarkers.append(self._static_ax2.plot(hvec[DataThermal[k][haxis]],
                                             vvec[DataThermal[k][vaxis]],'wx',markersize=12)[0])
                             self._ListMarkers.append(self._static_ax2.text(hvec[DataThermal[k][haxis]]-5,
                                             vvec[DataThermal[k][vaxis]]+5,kl,color='w',fontsize=10))
 
-                self.Widget.SliceLabel.setText("%s = %3.2f mm" %(vp['poslabel'],posvec[self.Widget.IsppaScrollBar.value()]))
+                self.Widget.SliceLabel.setText(
+                    TR("%s = %3.2f mm")
+                    %(vp['poslabel'],posvec[self.Widget.IsppaScrollBar.value()]))
             self._prevDisplay=WhatDisplay
             self._prevView=vp['view']
 
@@ -1344,7 +1359,7 @@ class Babel_Thermal(QWidget):
         '''
         if getattr(self, '_mergedTabIndex', None) is None:
             form = self._CreateForm(bMergedResults=True)
-            idx = self._txTabs.addTab(form, 'Merged')
+            idx = self._txTabs.addTab(form, TR('Merged'))
             self._Widgets.append(form)
             self._thPanels.append(self._NewThermalPanel())
             self._mergedTabIndex = idx
@@ -1536,7 +1551,7 @@ class Babel_Thermal(QWidget):
         if self._IsMergedTab():
             Tmap=np.transpose(Tmap,(1,2,0))
         nii=nibabel.Nifti1Image(Tmap.astype(np.float32),affine=nidata.affine)
-        nii.to_filename(OutName)
+        save_nifti(nii,OutName)
         _rec_artifact(OutName)
 
         pressureField = DataThermal['p_map'] * np.sqrt(IsppaRatio)
@@ -1554,18 +1569,18 @@ class Babel_Thermal(QWidget):
 
         OutName2=OutName.replace('ThermalField','PressureField')
         nii=nibabel.Nifti1Image(pressureField.astype(np.float32),affine=nidata.affine)
-        nii.to_filename(OutName2)
+        save_nifti(nii,OutName2)
         _rec_artifact(OutName2)
 
         OutName3=OutName.replace('ThermalField','IntensityField')
         nii=nibabel.Nifti1Image(intensityField.astype(np.float32),affine=nidata.affine)
-        nii.to_filename(OutName3)
+        save_nifti(nii,OutName3)
         _rec_artifact(OutName3)
 
         MIField = pressureField/1e6/np.sqrt(self._MainApp._Frequency/1e6)
         OutName4=OutName.replace('ThermalField','MI')
         nii=nibabel.Nifti1Image(MIField.astype(np.float32),affine=nidata.affine)
-        nii.to_filename(OutName4)
+        save_nifti(nii,OutName4)
         _rec_artifact(OutName4)
             
         #If running with Brainsight, we save the path of thermal map

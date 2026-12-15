@@ -19,7 +19,7 @@ import nibabel
 import numpy as np
 import scipy
 import SimpleITK as sitk
-from BabelViscoFDTD.H5pySimple import ReadFromH5py
+from BabelViscoFDTD.H5pySimple import ReadFromH5pyStream
 from Calibration.ViewResults import PlotViewerCalibration
 from linetimer import CodeTimer
 from mpl_toolkits.axes_grid1 import make_axes_locatable
@@ -35,6 +35,8 @@ try:
 except Exception:
     def _rec_artifact(_p, **_k):
         return _p
+# Faster .nii.gz writing (see FastGzip.py)
+from FastGzip import save_nifti
 from Utils.paths import resource_path
 
 logger = logging.getLogger()
@@ -93,11 +95,11 @@ def SaveHashInfo(precursorfiles, outputfilename, output=None, CTType=None, HUT=N
     if ".nii.gz" in outputfilename:
         if len(savedInfo) <= 80: # Nifiti descrip header can only accept string < 80 bytes (80 utf-8 chars)
             output.header['descrip'] = savedInfo
-            nibabel.save(output,outputfilename)
+            save_nifti(output,outputfilename)
             _rec_artifact(outputfilename)
         else:
             print(f"'descrip' string not saved in nifti header as it exceeds text limit ({len(savedInfo)} > 80)")
-            nibabel.save(output,outputfilename)
+            save_nifti(output,outputfilename)
             _rec_artifact(outputfilename)
     elif ".npy" in outputfilename: #numpy
         savedInfoNumpy = np.array(savedInfo)
@@ -474,7 +476,7 @@ def GeneratePseudoCTHistogram(pCT,CTfname,DistanceFromTop=80.0):
     axs[1].set_title('PseudoCT - HU>200')
     axs[1].plot([2000,2000],[0,axs[1].get_ylim()[1]],':')
 
-    ExampleHisto = ReadFromH5py(os.path.join(resource_path(__file__), 'ExampleHistogram.h5'))
+    ExampleHisto = ReadFromH5pyStream(os.path.join(resource_path(__file__), 'ExampleHistogram.h5'))
     for k in ExampleHisto:
         ExampleHisto[k]=ExampleHisto[k][ExampleHisto[k]<=2300]
         axs[2].hist(ExampleHisto[k],30,density=True,alpha=0.5,label=k)

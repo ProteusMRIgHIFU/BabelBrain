@@ -9,12 +9,13 @@ from multiprocessing import Process,Queue
 
 import numpy as np
 import nibabel
-from BabelViscoFDTD.H5pySimple import ReadFromH5py
+from BabelViscoFDTD.H5pySimple import ReadFromH5pyStream
 from matplotlib.figure import Figure
 from PySide6.QtCore import Signal, Slot, QObject
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from babel_transducers.transducer_templates.babel_base_tx import BabelBaseTx, AddTxSet, RestoreTxSet
+from Localization import TR
 from CalculateFieldProcess import CalculateFieldProcess
 from GUIComponents.ScrollBars import ScrollBars as WidgetScrollBars
 
@@ -223,7 +224,7 @@ class BabelBasePhaseArray(BabelBaseTx):
 
     def _PromptReuseOrRecalc(self):
         #we can use the first entry, this is valid for all files in the list
-        Skull=ReadFromH5py(self._FullSolName[0])
+        Skull=ReadFromH5pyStream(self._FullSolName[0])
         XSteering=Skull['XSteering']
         YSteering=Skull['YSteering']
         ZSteering=Skull['ZSteering']
@@ -232,7 +233,7 @@ class BabelBasePhaseArray(BabelBaseTx):
         else:
             RotationZ=0.0
 
-        ret = QMessageBox.question(self,'', "Acoustic sim files already exist with:.\n"+
+        ret = QMessageBox.question(self,'', TR("Acoustic sim files already exist with:.\n")+
                                 "XSteering=%3.2f\n" %(XSteering*1e3)+
                                 "YSteering=%3.2f\n" %(YSteering*1e3)+
                                 "ZSteering=%3.2f\n" %(ZSteering*1e3)+
@@ -240,7 +241,7 @@ class BabelBasePhaseArray(BabelBaseTx):
                                 "TxMechanicalAdjustmentX=%3.2f\n" %(Skull['TxMechanicalAdjustmentX']*1e3)+
                                 "TxMechanicalAdjustmentY=%3.2f\n" %(Skull['TxMechanicalAdjustmentY']*1e3)+
                                 "TxMechanicalAdjustmentZ=%3.2f\n" %(Skull['TxMechanicalAdjustmentZ']*1e3)+
-                                "Do you want to recalculate?\nSelect No to reload",
+                                TR("Do you want to recalculate?\nSelect No to reload"),
             QMessageBox.Yes | QMessageBox.No)
 
         if ret == QMessageBox.Yes:
@@ -326,8 +327,8 @@ class BabelBasePhaseArray(BabelBaseTx):
         '''Read all steering results for this trajectory and stash the field columns.'''
         AcResults = []
         for fwater, fskull in zip(self._WaterSolName, self._FullSolName):
-            Skull = ReadFromH5py(fskull)
-            Water = ReadFromH5py(fwater)
+            Skull = ReadFromH5pyStream(fskull)
+            Water = ReadFromH5pyStream(fwater)
 
             if 'SDR' in Skull and hasattr(self.Widget, 'SDRLabel'):
                 self._SDR = Skull['SDR']

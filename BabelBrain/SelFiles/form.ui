@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ui version="4.0">
- <class>Dialog</class>
- <widget class="QDialog" name="Dialog">
+ <class>SelFilesDialog</class>
+ <widget class="QDialog" name="SelFilesDialog">
   <property name="geometry">
    <rect>
     <x>0</x>
@@ -213,27 +213,27 @@
     </property>
     <item>
      <property name="text">
-      <string>NO</string>
+      <string notr="true">NO</string>
      </property>
     </item>
     <item>
      <property name="text">
-      <string>real CT</string>
+      <string notr="true">real CT</string>
      </property>
     </item>
     <item>
      <property name="text">
-      <string>ZTE</string>
+      <string notr="true">ZTE</string>
      </property>
     </item>
     <item>
      <property name="text">
-      <string>PETRA</string>
+      <string notr="true">PETRA</string>
      </property>
     </item>
     <item>
      <property name="text">
-      <string>Density</string>
+      <string notr="true">Density</string>
      </property>
     </item>
    </widget>
@@ -322,17 +322,17 @@ PETRA, Density?</string>
     </property>
     <item>
      <property name="text">
-      <string>Brainsight</string>
+      <string notr="true">Brainsight</string>
      </property>
     </item>
     <item>
      <property name="text">
-      <string>Slicer</string>
+      <string notr="true">Slicer</string>
      </property>
     </item>
     <item>
      <property name="text">
-      <string>Localite</string>
+      <string notr="true">Localite</string>
      </property>
     </item>
    </widget>
@@ -353,12 +353,12 @@ PETRA, Density?</string>
     </property>
     <item>
      <property name="text">
-      <string>NO</string>
+      <string notr="true">NO</string>
      </property>
     </item>
     <item>
      <property name="text">
-      <string>CT to MRI</string>
+      <string notr="true">CT to MRI</string>
      </property>
     </item>
    </widget>
@@ -376,12 +376,12 @@ PETRA, Density?</string>
     </property>
     <item>
      <property name="text">
-      <string>charm</string>
+      <string notr="true">charm</string>
      </property>
     </item>
     <item>
      <property name="text">
-      <string>headreco</string>
+      <string notr="true">headreco</string>
      </property>
     </item>
    </widget>
@@ -563,12 +563,12 @@ PETRA, Density?</string>
     </property>
     <item>
      <property name="text">
-      <string>NO</string>
+      <string notr="true">NO</string>
      </property>
     </item>
     <item>
      <property name="text">
-      <string>YES</string>
+      <string notr="true">YES</string>
      </property>
     </item>
    </widget>

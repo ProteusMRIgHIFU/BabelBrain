@@ -1,4 +1,5 @@
 from PySide6.QtCore import Qt
+from Localization import TR
 from PySide6.QtWidgets import (
     QDialog,
     QWidget,
@@ -19,13 +20,21 @@ TELEMETRY_STEP_TIMINGS = 2
 TELEMETRY_DETAILED = 3      
 TELEMETRY_HIGHLY_DETAILED = 4      
 
-LEVEL_LABELS = {
-    TELEMETRY_OFF: "L0: No telemetry (default)",
-    TELEMETRY_BASIC: "L1: Basic — notify that the app ran, CPU, OS, main memory, GPU model and errors",
-    TELEMETRY_STEP_TIMINGS: "L2: L1  + execution times of the 3 main simulation steps",
-    TELEMETRY_DETAILED: "L3: L2 + Frequency, PPW, domain size and granular timings of the most demanding sections",
-    TELEMETRY_HIGHLY_DETAILED: "L4: L3 + Tx model, total duration (with no details of timing)",
-}
+def LevelLabels():
+    """Radio-button captions for the telemetry levels, translated at call time.
+
+    A function rather than a module-level dict: this module is imported long
+    before main() installs the translators, so a dict built at import time would
+    capture the English wording and keep it for the life of the process. Same
+    pattern as _TissueLegendNames() in BabelBrain.py.
+    """
+    return {
+        TELEMETRY_OFF: TR("L0: No telemetry (default)"),
+        TELEMETRY_BASIC: TR("L1: Basic — notify that the app ran, CPU, OS, main memory, GPU model and errors"),
+        TELEMETRY_STEP_TIMINGS: TR("L2: L1  + execution times of the 3 main simulation steps"),
+        TELEMETRY_DETAILED: TR("L3: L2 + Frequency, PPW, domain size and granular timings of the most demanding sections"),
+        TELEMETRY_HIGHLY_DETAILED: TR("L4: L3 + Tx model, total duration (with no details of timing)"),
+    }
 
 
 class TelemetrySettingsWidget(QWidget):
@@ -46,7 +55,7 @@ class TelemetrySettingsWidget(QWidget):
         layout.setSpacing(10)
 
         if show_title:
-            title = QLabel("Help us improve BabelBrain")
+            title = QLabel(TR("Help us improve BabelBrain"))
             title_font = title.font()
             title_font.setPointSize(title_font.pointSize() + 2)
             title_font.setBold(True)
@@ -54,15 +63,15 @@ class TelemetrySettingsWidget(QWidget):
             layout.addWidget(title)
 
         intro = QLabel(
-            "BabelBrain is developed with academic funding. To help us demonstrate "
+            TR("BabelBrain is developed with academic funding. To help us demonstrate "
             "real-world use to our funding agencies, we would like to invite you to "
-            "share a small amount of anonymous usage information."
+            "share a small amount of anonymous usage information.")
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
         disclaimer = QLabel(
-            "<b>Your privacy:</b> data collection is <b>opt-in</b> and is "
+            TR("<b>Your privacy:</b> data collection is <b>opt-in</b> and is "
             "<b>disabled by default</b>. No personal data, no file contents, no "
             "patient information and <b>no IP address</b> are collected or stored. "
             "The collected data is particularly useful to understand the performance "
@@ -72,7 +81,7 @@ class TelemetrySettingsWidget(QWidget):
             "data is tagged with a random install identifier that cannot be tied back "
             "to you. "
             "You can change or revoke this choice at any time from "
-            "<b>Advanced Options</b>."
+            "<b>Advanced Options</b>.")
         )
         disclaimer.setWordWrap(True)
         disclaimer.setTextFormat(Qt.RichText)
@@ -83,14 +92,15 @@ class TelemetrySettingsWidget(QWidget):
         separator.setFrameShadow(QFrame.Sunken)
         layout.addWidget(separator)
 
-        prompt = QLabel("Please choose the level of information you are comfortable sharing:")
+        prompt = QLabel(TR("Please choose the level of information you are comfortable sharing:"))
         prompt.setWordWrap(True)
         layout.addWidget(prompt)
 
         self._group = QButtonGroup(self)
         self._buttons = {}
+        labels = LevelLabels()
         for level in (TELEMETRY_OFF, TELEMETRY_BASIC, TELEMETRY_STEP_TIMINGS, TELEMETRY_DETAILED,TELEMETRY_HIGHLY_DETAILED):
-            rb = QRadioButton(LEVEL_LABELS[level])
+            rb = QRadioButton(labels[level])
             rb.setStyleSheet("QRadioButton { padding: 2px 0px; }")
             self._group.addButton(rb, level)
             self._buttons[level] = rb
@@ -126,14 +136,14 @@ class TelemetryConsentDialog(QDialog):
         self._initUI(current_level)
 
     def _initUI(self, current_level):
-        self.setWindowTitle("Help Improve BabelBrain")
+        self.setWindowTitle(TR("Help Improve BabelBrain"))
         self.setModal(True)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 14)
         layout.setSpacing(10)
 
-        Header=QLabel("ONE TIME REQUEST- promise! :)")
+        Header=QLabel(TR("ONE TIME REQUEST- promise! :)"))
         title_font = Header.font()
         title_font.setPointSize(title_font.pointSize() + 2)
         title_font.setBold(True)
@@ -156,7 +166,7 @@ class TelemetryConsentDialog(QDialog):
 
         button_row = QHBoxLayout()
         button_row.addStretch(1)
-        self._continue_btn = QPushButton("Continue")
+        self._continue_btn = QPushButton(TR("Continue"))
         self._continue_btn.setDefault(True)
         button_row.addWidget(self._continue_btn)
         layout.addLayout(button_row)

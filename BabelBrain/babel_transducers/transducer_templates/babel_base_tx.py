@@ -14,6 +14,7 @@ import nibabel
 import numpy as np
 from PySide6.QtCore import Qt, QObject, QThread, Signal, Slot
 from PySide6.QtWidgets import QMessageBox, QTabWidget, QVBoxLayout, QWidget
+from Localization import TR
 from skimage.measure import label, regionprops
 import yaml
 
@@ -23,7 +24,7 @@ try:
 except Exception:
     def _rec_artifact(_p, **_k):
         return _p
-from BabelViscoFDTD.H5pySimple import ReadFromH5py, SaveToH5py
+from BabelViscoFDTD.H5pySimple import ReadFromH5pyStream, SaveToH5py,CloseAllH5Streams
 from GUIComponents.AppStyle import style_nav_toolbar
 
 #auxiliary functions to measure metrics in acoustic fields
@@ -311,7 +312,7 @@ class BabelBaseTx(QWidget):
         if 'BABEL_PYTEST' not in os.environ:
             msgBox = QMessageBox()
             msgBox.setIcon(QMessageBox.Critical)
-            msgBox.setText("There was an error in execution -\nconsult log window for details")
+            msgBox.setText(TR("There was an error in execution -\nconsult log window for details"))
             msgBox.exec()
         else:
             #this will unblock for PyTest
@@ -359,6 +360,7 @@ class BabelBaseTx(QWidget):
         if bCalcFields or (panel is not None and panel.get('FullSolName') != self._FullSolName):
             self.InvalidateMergedResults()
         if bCalcFields:
+            CloseAllH5Streams()
             if getattr(self._MainApp, 'IsRemoteBackend', lambda: False)():
                 # Offload Step 2 to the remote server, reusing the session Step 1
                 # opened. The worker mirrors the acoustic worker's signals; its
@@ -556,7 +558,7 @@ class BabelBaseTx(QWidget):
         for ax, xl in ((static_ax1, 'X mm'), (static_ax2, 'Y mm')):
             ax.set_aspect('equal')
             ax.set_xlabel(xl)
-            ax.set_ylabel('Z mm')
+            ax.set_ylabel(TR('Z mm'))
         panel['marker1'], = static_ax1.plot(0, panel['DistanceToTarget'], '+k', markersize=18)
         panel['marker2'], = static_ax2.plot(0, panel['DistanceToTarget'], '+k', markersize=18)
         fig.set_facecolor(self._MainApp._BackgroundColorFigures)
@@ -640,8 +642,8 @@ class BabelBaseTx(QWidget):
 
     def _LoadAcResultData(self, panel):
         '''Read the (single) skull/water H5 result and stash per-panel arrays.'''
-        Water = ReadFromH5py(self._WaterSolName)
-        Skull = ReadFromH5py(self._FullSolName)
+        Water = ReadFromH5pyStream(self._WaterSolName)
+        Skull = ReadFromH5pyStream(self._FullSolName)
         print('_FullSolName', self._FullSolName)
 
         if 'SDR' in Skull and hasattr(self.Widget, 'SDRLabel'):
@@ -777,9 +779,13 @@ class BabelBaseTx(QWidget):
         #this calculates the required mechanical correction to center acoustic beam
         #to the target
         Total_Distance,X_correction,Y_correction,Z_correction = self.CalculateDistancesTarget()
-        ret = QMessageBox.question(self,'', "The focal spot's center of mass (-6dB) "+
-                                   'is [%3.1f,%3.1f]' % (X_correction,Y_correction) + " mm-off in [X,Y] relative to the target.\n"+
-                                    "Do you want to apply a mechanical correction?",
+        # One format string rather than three concatenated fragments: word order
+        # around the numbers differs between languages.
+        ret = QMessageBox.question(self,'',
+                TR("The focal spot's center of mass (-6dB) is [%3.1f,%3.1f] mm-off "
+                   "in [X,Y] relative to the target.\n"
+                   "Do you want to apply a mechanical correction?")
+                % (X_correction, Y_correction),
                 QMessageBox.Yes | QMessageBox.No)
         if ret == QMessageBox.Yes:
             curX=self.Widget.XMechanicSpinBox.value()
@@ -816,7 +822,7 @@ class BabelBaseTx(QWidget):
             # Install the real scrollbar widget over the plain host (devices do
             # this in _WirePanel, which the merged tab does not use).
             form.IsppaScrollBars = WidgetScrollBars(parent=form.IsppaScrollBars, MainApp=self)
-            idx = self._txTabs.addTab(form, 'Merged')
+            idx = self._txTabs.addTab(form, TR('Merged'))
             self._Widgets.append(form)
             self._acPanels.append(None)
             self._mergedTabIndex = idx
@@ -903,8 +909,8 @@ class BabelBaseTx(QWidget):
         WaterSolName = self._MainApp._merged_prefix_path + 'Water_Merged_DataForSim.h5'
         FullSolName = self._MainApp._merged_prefix_path + 'Merged_DataForSim.h5'
         self._MergedResultsFullSolName = FullSolName
-        Water = ReadFromH5py(WaterSolName)
-        Skull = ReadFromH5py(FullSolName)
+        Water = ReadFromH5pyStream(WaterSolName)
+        Skull = ReadFromH5pyStream(FullSolName)
 
         if 'SDR' in Skull and hasattr(self.Widget, 'SDRLabel'):
             self.Widget.SDRLabel.setText('%0.2f' % (Skull['SDR']))
@@ -983,6 +989,7 @@ class BabelBaseTx(QWidget):
         # merged Step-3 results depend on the merged acoustic field
         self._MainApp.ThermalSim.InvalidateResults(None, bForceRecalc=bCalcMerge)
         if bCalcMerge:
+            CloseAllH5Streams()
             if getattr(self._MainApp, 'IsRemoteBackend', lambda: False)():
                 # Offload the merge to the remote server: the worker ensures every
                 # trajectory's acoustic is loaded there, clicks CombineTrajectories,
@@ -1094,7 +1101,7 @@ class RunCombineTrajectories(QObject):
             for entry in AllInputs:
                 inputNifti=nibabel.load(entry['Sub_Norm'])
                 for ntype,subt in enumerate([entry['skullh5'],entry['waterh5']]):
-                    data=ReadFromH5py(subt)
+                    data=ReadFromH5pyStream(subt)
                     if ntype==0:
                         TargetMap=np.zeros_like(data['MaterialMap'],dtype=float)
                         TargetMap[tuple(data['TargetLocation'])]=1
@@ -1155,7 +1162,7 @@ class RunCombineTrajectories(QObject):
                     AIRMASK=processing.resample_from_to(AIRMASK,MergedNifti,order=0,cval=0)
                     AIRMASK=np.transpose(AIRMASK.get_fdata(),[2,0,1])
 
-                DensityCTMap,DensitCTMapOrig,AirRegions,AllBoneHU,DensityCTIT,LSoSIT,LAttIT=CalculateCTDerivedInfo(
+                DensityCTMap,DensitCTMapOrig,AirRegions,AllBoneHU,DensityCTIT,LSoSIT,LAttIT,SSosIT,SAttIT=CalculateCTDerivedInfo(
                     [CtData,AllBoneHU],
                     self._MainApp._Frequency,
                     bBrainSegmentation,

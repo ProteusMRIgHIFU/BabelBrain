@@ -27,11 +27,13 @@ sys.path.append(os.path.abspath('../'))
 sys.path.append(os.path.abspath('./'))
 
 import SimpleITK as sitk
+from FastGzip import write_sitk
 import nibabel
 import numpy as np
 import importlib
 import yaml
 from PySide6.QtCore import QFile, QObject, QThread, Qt, Signal, Slot, QTimer
+from Localization import TR
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPalette, QTextCursor, QMovie, QPixmap
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import (
@@ -78,6 +80,8 @@ from GUIComponents.custom_transducer_dialog import CUSTOM_TRANSDUCER_PREFIX
 from Options.Options import AdvancedOptions, OptionalParams, ApplyAdvancedConfig
 from ClockDialog import ClockDialog
 from GUIComponents.nifti_viewer import NiftiViewerWindow
+
+import Localization
 from Utils.paths import resource_path
 from Telemetry.Telemetry import send_telemetry
 from datetime import datetime, timezone
@@ -106,6 +110,29 @@ bINUSE_INSIDE_BRAINSIGHT = False
 
 _IS_MAC = platform.system() == 'Darwin'
 
+
+def _TissueLegendNames():
+    """Display names for the tissue-mask legend, translated at call time.
+
+    The dict keys are stable internal identifiers and are never shown; only the
+    values reach the user. Marking them up is what lets the TVUS overlay
+    catalogue rename the cranial terms to their vertebral equivalents without a
+    single mode test in the plotting code below.
+
+    Must be called rather than cached at import time: the translators are
+    installed in main(), after this module is imported.
+    """
+    return {
+        'scalp':     TR("scalp"),
+        'cort.':     TR("cort."),
+        'trab.':     TR("trab."),
+        'brain':     TR("brain"),
+        'brain-n.s': TR("brain-n.s"),
+        'white m.':  TR("white m."),
+        'gray m.':   TR("gray m."),
+        'CSF':       TR("CSF"),
+        'Air':       TR("Air"),
+    }
 
 def get_text_values(initial_texts, parent=None, title="", label=""):
     '''
@@ -275,7 +302,7 @@ def GetInputFromBrainsight():
             if header['Version'] not in ['14','15']:
                 msgBox = QMessageBox(_styled_dialog_parent())
                 msgBox.setIcon(QMessageBox.Warning)
-                msgBox.setText("Version of export trajectory not officially supported.\nBabelBrain will continue but issues may occur")
+                msgBox.setText(TR("Version of export trajectory not officially supported.\nBabelBrain will continue but issues may occur"))
                 msgBox.exec()
             ValidateNiftiCoordinateSystem(header['Coordinate system'],res['T1W'])
                         
@@ -453,7 +480,7 @@ def save_T1W_iso(T1W_fname,T1WIso_fname,new_spacing=[1.0,1.0,1.0]):
                     preT1.GetDirection(), 
                     minval,
                     preT1.GetPixelID())
-    sitk.WriteImage(preT1, T1WIso_fname)
+    write_sitk(preT1, T1WIso_fname)
 
 
 _BrainsightSyncPath = str(Path.home()) + os.sep + '.BabelBrainSync'
@@ -466,7 +493,7 @@ class BabelBrain(QWidget):
 
     '''
 
-    def __init__(self,widget,bInUseWithBrainsight=False,AltOutputFilesPath=None,BrainsightJSONInput=None):
+    def __init__(self,widget,bInUseWithBrainsight=False,AltOutputFilesPath=None,BrainsightJSONInput=None,bTVUS_OPERATION=False):
         super(BabelBrain, self).__init__()
         #This file will store the last config selected
 
@@ -607,6 +634,8 @@ class BabelBrain(QWidget):
         if widget.ui.MultiPointTypecomboBox.currentIndex()==1:
             self.Config['EnableMultiPoint']=True    
             self.Config['MultiPoint']=widget.ui.MultiPointlineEdit.text()
+
+        self.Config['bTVUS_OPERATION']=bTVUS_OPERATION
             
         #default values for advanced features 
 
@@ -804,7 +833,7 @@ class BabelBrain(QWidget):
         grid_tab.setSpacing(1)
         new_tab.setLayout(grid_tab)
         new_tab.tab_name_private = "AcSim"
-        self.Widget.tabWidget.addTab(new_tab, "Step 2 - Ac Sim")
+        self.Widget.tabWidget.addTab(new_tab, TR("Step 2 - Ac Sim"))
         new_tab.setEnabled(False)
         self.AcSim=new_tab
 
@@ -813,7 +842,7 @@ class BabelBrain(QWidget):
         grid_tab.setSpacing(1)
         new_tab.setLayout(grid_tab)
         new_tab.tab_name_private = "ThermalSim"
-        self.Widget.tabWidget.addTab(new_tab, "Step 3 - Thermal Sim")
+        self.Widget.tabWidget.addTab(new_tab, TR("Step 3 - Thermal Sim"))
         new_tab.setEnabled(False)
         self.ThermalSim=new_tab
 
@@ -836,11 +865,11 @@ class BabelBrain(QWidget):
             self.Widget.CTZTETabs.setTabEnabled(0,False)
         if self.Config['CTType']==3: #PETRA, we change the label
             print('doing density selection')
-            self.Widget.CTZTETabs.setTabText(0,"PETRA")
-            ZTE.findChild(QLabel,"RangeLabel").setText("Normalized PETRA Range")
+            self.Widget.CTZTETabs.setTabText(0,TR("PETRA"))
+            ZTE.findChild(QLabel,"RangeLabel").setText(TR("Normalized PETRA Range"))
         elif self.Config['CTType']==4: #Density, we change a little labels and limits
-            self.Widget.CTZTETabs.setTabText(1,"Density")
-            self.Widget.CTZTETabs.widget(1).findChild(QLabel,"HULabel").setText("Density threshold")
+            self.Widget.CTZTETabs.setTabText(1,TR("Density"))
+            self.Widget.CTZTETabs.widget(1).findChild(QLabel,"HULabel").setText(TR("Density threshold"))
             self.Widget.HUThresholdSpinBox.setMinimum(1050)
             self.Widget.HUThresholdSpinBox.setMaximum(3000)
             self.Widget.HUThresholdSpinBox.setValue(1200)
@@ -894,12 +923,12 @@ class BabelBrain(QWidget):
         try:
             value = float(self.Widget.USMaskkHzDropDown.currentText())
             if value <200 or value > 1000:
-                QMessageBox.warning(self, "Invalid Input", "Please enter a valid frequency in kHz.")
+                QMessageBox.warning(self, TR("Invalid Input"), TR("Please enter a valid frequency in kHz."))
                 return
             self.UpdateMaskParameters()
             self.Widget.CalculatePlanningMask.setEnabled(True)
         except ValueError:
-            QMessageBox.warning(self, "Invalid Input", "Please enter a valid frequency in kHz.")
+            QMessageBox.warning(self, TR("Invalid Input"), TR("Please enter a valid frequency in kHz."))
             self.Widget.USMaskkHzDropDown.setFocus()
 
     @Slot()
@@ -961,7 +990,11 @@ class BabelBrain(QWidget):
         # Same annotation as the file-selection dialog; empty for source runs
         # and stable releases, where the plain version number is the signal.
         BuildTitle=TitleSuffix(self.Config.get('BuildLabel',''))
-        self.setWindowTitle('BabelBrain V'+
+        if self.Config['bTVUS_OPERATION']:
+            root_title = 'BabelBrain-TVUS mode'
+        else:
+            root_title='BabelBrain'
+        self.setWindowTitle(root_title+' V'+
                             self.Config['version'].rstrip() + BuildTitle +' - ' + 
                             IDTitle + ' - ' + 
                             self.Config['TxSystem'] + ' - ' + 
@@ -975,7 +1008,7 @@ class BabelBrain(QWidget):
         if not bValid:
             print('bValid,msg',bValid,msg)
             msgBox = QMessageBox(self.Widget)
-            msgBox.setText("Please indicate valid entries in the profile")
+            msgBox.setText(TR("Please indicate valid entries in the profile"))
             msgBox.setDetailedText(msg)
             msgBox.exec()
             return False
@@ -1078,17 +1111,17 @@ class BabelBrain(QWidget):
         srv=(self.Config.get('RemoteServer') or {}).get('name','the remote server')
         msgBox = QMessageBox(self.Widget)
         msgBox.setIcon(QMessageBox.Information)
-        msgBox.setText("Remote execution on '%s' is being set up and is not available "
+        msgBox.setText(TR("Remote execution on '%s' is being set up and is not available "
                        "yet in this build.\n\nSelect a local GPU in the computing-engine "
-                       "dropdown to run now." % srv)
+                       "dropdown to run now.") % srv)
         msgBox.exec()
 
     def _NotifyRemoteMultiTrajUnsupported(self):
         msgBox = QMessageBox(self.Widget)
         msgBox.setIcon(QMessageBox.Information)
-        msgBox.setText("Remote execution currently supports a single trajectory.\n\n"
+        msgBox.setText(TR("Remote execution currently supports a single trajectory.\n\n"
                        "Use a single-trajectory input for remote offload, or select a "
-                       "local GPU for multi-trajectory runs.")
+                       "local GPU for multi-trajectory runs."))
         msgBox.exec()
 
     def ExecuteTrajectory(self):
@@ -1100,7 +1133,7 @@ class BabelBrain(QWidget):
             except:
                 msgBox = QMessageBox(self.Widget)
                 msgBox.setIcon(QMessageBox.Critical)
-                msgBox.setText("Unable to create directory to save results at:\n" + basedir)
+                msgBox.setText(TR("Unable to create directory to save results at:\n") + basedir)
                 msgBox.exec()
                 raise
 
@@ -1118,7 +1151,7 @@ class BabelBrain(QWidget):
             if self._TrajectoryNumber == 0:
                 self._bRemotePlanningComplete = False
                 if os.path.isfile(self._outnameMask[0]) and os.path.isfile(self._T1W_resampled_fname[0]):
-                    ret = QMessageBox.question(self.Widget,'', "Mask file already exists.\nDo you want to recalculate?\nSelect No to reload", QMessageBox.Yes | QMessageBox.No)
+                    ret = QMessageBox.question(self.Widget,'', TR("Mask file already exists.\nDo you want to recalculate?\nSelect No to reload"), QMessageBox.Yes | QMessageBox.No)
                     bCalcMask = (ret == QMessageBox.Yes)
                 else:
                     bCalcMask = True
@@ -1130,7 +1163,7 @@ class BabelBrain(QWidget):
             # Parent to self.Widget (the styled MainForm) so the dialog inherits
             # the compact _FORM_QSS; self is the top-level app and carries no
             # stylesheet of its own.
-            ret = QMessageBox.question(self.Widget,'', "Mask file already exists.\nDo you want to recalculate?\nSelect No to reload", QMessageBox.Yes | QMessageBox.No)
+            ret = QMessageBox.question(self.Widget,'', TR("Mask file already exists.\nDo you want to recalculate?\nSelect No to reload"), QMessageBox.Yes | QMessageBox.No)
 
             if ret == QMessageBox.Yes:
                 bCalcMask=True
@@ -1429,7 +1462,7 @@ class BabelBrain(QWidget):
         if 'BABEL_PYTEST' not in os.environ:
             msgBox = QMessageBox(self.Widget)
             msgBox.setIcon(QMessageBox.Critical)
-            msgBox.setText("There was an error in execution -\nconsult log window for details")
+            msgBox.setText(TR("There was an error in execution -\nconsult log window for details"))
             msgBox.exec()
         else:
             #this will unblock for PyTest
@@ -1633,10 +1666,11 @@ class BabelBrain(QWidget):
             self._imT1W.append(static_ax.imshow(T1WMap,extent=extent,aspect='equal')) 
             self._markers.append(static_ax.plot(vec1[c1],vec2[c2],'+y',markersize=14)[0])
         im = self._imMasks[-1]
+        _tissue = _TissueLegendNames()
         if self.Config['bUseCT']:
             if self._bSegmentedBrain :
                 values =[1,4,6,7,8]
-                legends  = ['scalp','brain-n.s','white m.','gray m.','CSF']
+                legends  = [_tissue[k] for k in ('scalp','brain-n.s','white m.','gray m.','CSF')]
                 colors =[(0.0, 0.3, 1.0, 1.0), 
                         (0.4863,  1.0,  0.4745,   1.0),
                         (1.0,  0.5804,   0.0,  1.0),
@@ -1644,7 +1678,7 @@ class BabelBrain(QWidget):
                         (0.4980, 0.0,   0.0,    1.0)]
             else:
                 values =[1,4]
-                legends  = ['scalp','brain']
+                legends  = [_tissue[k] for k in ('scalp','brain')]
                 colors =[(0.0, 0.3, 1.0, 1.0), 
                      (1.0, 0.40740740740740755,0.0, 1.0)]
             #we use manual color asignation 
@@ -1652,7 +1686,7 @@ class BabelBrain(QWidget):
         else:
             if self._bSegmentedBrain :
                 values =[1,2,3,4,6,7,8]
-                legends  = ['scalp','cort.','trab.','brain-n.s','white m.','gray m.','CSF']
+                legends  = [_tissue[k] for k in ('scalp','cort.','trab.','brain-n.s','white m.','gray m.','CSF')]
                 colors = [(0.0, 0.3, 1.0, 1.0), 
                         (0.0, 0.5020, 1.0, 1.0),
                         (0.0824,  1.0,  0.8824, 1.0),
@@ -1663,7 +1697,7 @@ class BabelBrain(QWidget):
                 
             else:
                 values =[1,2,3,4]
-                legends  = ['scalp','cort.','trab.','brain']
+                legends  = [_tissue[k] for k in ('scalp','cort.','trab.','brain')]
                 colors = [(0.0, 0.0, 1.0, 1.0), 
                       (0.16129032258064513, 1.0, 0.8064516129032259, 1.0), 
                       (0.8064516129032256, 1.0, 0.16129032258064513, 1.0), 
@@ -1671,7 +1705,7 @@ class BabelBrain(QWidget):
                 
         if AirMask is not None:
             values.append(values[-1]+1)
-            legends.append('Air')
+            legends.append(_tissue['Air'])
             colors.append((223/255,199/255,224/255,1.0))
             		
             #we use manual color asignation 
@@ -1747,7 +1781,7 @@ class BabelBrain(QWidget):
             self._vtk_visualization = NiftiViewerWindow(trajectories=self.Config['ID'])
             self._vtk_visualization.resize(1580, 500)
             self._vtk_visualization.show()
-            self._vtk_visualization.setWindowTitle("VTK NIfTI Viewer — Multi-Volume")
+            self._vtk_visualization.setWindowTitle(TR("VTK NIfTI Viewer — Multi-Volume"))
             self._vtk_visualization.closed.connect(self._closingVtkVisualization)
             self._UpdateVTKDomain(bFullyPopulate=True)
         else:
@@ -1827,7 +1861,9 @@ class BabelBrain(QWidget):
             if n>=0:
                 viewer._on_remove_requested(n)
         
-        viewer.add_overlay(self._NiftiSkull[NTraj],'Skull',id='Skull')
+        viewer.add_overlay(self._NiftiSkull[NTraj],
+                           TR("Skull"),
+                           id='Skull')
         n,row=self._FindViewerRow(viewer,'Skull')
         row._opacity_slider.setValue(100)
         row._cmap_combo.setCurrentIndex(5)
@@ -2046,6 +2082,7 @@ class BabelBrain(QWidget):
             elif self.Config['CTType']==4:
                 kargs['bDensity']=True
         kargs['OptimizedWeightsFile']=self.Config['TxOptimizedWeights'][self.Config['TxSystem']]
+        kargs['bTVUS_OPERATION']=self.Config['bTVUS_OPERATION']
         return kargs
     
     def LogTelemetry(self,entry):
@@ -2159,6 +2196,8 @@ class RunMaskGeneration(QObject):
                 assert(kargs['CTType']==4)
                 kargs['DensityThreshold']=Widget.HUTreshold.value()
                 kargs['RegionAirCT']=[0.01, 10] # air density values
+
+        kargs['bTVUS_OPERATION']=self._mainApp.Config['bTVUS_OPERATION']
             
         def ValidParam(k):
             #here we screen out parameters that are irrelevant for Step 1
@@ -2325,7 +2364,10 @@ def main():
                         help='Run an inline Python snippet against the app, then exit.')
     parser.add_argument('--headless', action='store_true',
                         help='Run without a visible window (Qt offscreen platform). '
-                             'Without this flag the GUI is shown while the script runs.')
+                             'Without this flag the GUI is shown while the script runs. '
+                             'The VTK viewer renders offscreen, so scripted screenshots '
+                             '(grab_screenshot) still work; set QT_SCALE_FACTOR=2 for '
+                             'Retina-resolution captures.')
     parser.add_argument('--keep-open', action='store_true',
                         help='Leave BabelBrain open and interactive after the script '
                              'finishes (default: close and exit). Ignored with --headless.')
@@ -2333,6 +2375,14 @@ def main():
                         action='store_false', default=True,
                         help='Do not seed scripted inputs from the last GUI selection '
                              '(seeding is the default; explicit launch() inputs override it).')
+    # Add special handling for TVUS - TransSpine Ultrasound Stimulation 
+    parser.add_argument('-bTVUSOperation', action='store_true')
+    parser.add_argument('-language', default=None,
+                        help="UI language for this run ('en', 'fr', ..., or "
+                             "'system' to follow the OS). Overrides the stored "
+                             "preference set in Advanced Options; useful when "
+                             "the UI is in a language you cannot read.")
+    
     # Server mode (v0): expose the pipeline over a small HTTP/JSON job API.
     parser.add_argument('--serve', action='store_true',
                         help='Run BabelBrain as a job server (HTTP/JSON). See server.py.')
@@ -2395,6 +2445,22 @@ def main():
     app = QApplication([])
     _apply_color_scheme(app)
 
+    # Install the UI string catalogues before ANY widget is built: Qt resolves a
+    # translation when the string is used, and the forms set their text once, at
+    # construction time. This has to sit above the --print-GPUs-available,
+    # scripting and server branches below, since each of those builds widgets.
+    # The CLI flag is a one-off override; otherwise use the stored per-user
+    # preference (Advanced Options -> Interface). Both go through
+    # resolve_language(), which maps 'system' onto the OS locale and falls back
+    # to English when the requested catalogue is not present.
+    _language = Localization.resolve_language(
+        args.language if args.language else Localization.get_ui_language())
+    _installed = Localization.install_translators(
+        app, language=_language,
+        mode=Localization.mode_for_config(args.bTVUSOperation))
+    if _installed:
+        print('Localization: ' + ', '.join(_installed))
+
     # List the GPUs the server could schedule onto, then exit. Needs the
     # QApplication above (GPU discovery goes through the SelFiles widget).
     if getattr(args, 'print_GPUs_available', False):
@@ -2420,7 +2486,9 @@ def main():
     except AttributeError:
         pass
 
-    selwidget = SelFiles()
+    bTVUS_OPERATION=args.bTVUSOperation
+
+    selwidget = SelFiles(bTVUS_OPERATION=bTVUS_OPERATION)
 
     prevConfig=GetLatestSelection()
 
@@ -2529,7 +2597,8 @@ def main():
     widget = BabelBrain(selwidget,
                         bInUseWithBrainsight=args.bInUseWithBrainsight,
                         AltOutputFilesPath=AltOutputFilesPath,
-                        BrainsightJSONInput=BrainsightJSONInput)
+                        BrainsightJSONInput=BrainsightJSONInput,
+                        bTVUS_OPERATION=bTVUS_OPERATION)
     widget.show()
     retcode=app.exec()
     if (retcode==0):

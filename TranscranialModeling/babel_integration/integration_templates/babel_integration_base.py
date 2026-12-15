@@ -19,7 +19,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from BabelViscoFDTD.H5pySimple import ReadFromH5py, SaveToH5py
+from BabelViscoFDTD.H5pySimple import ReadFromH5pyStream, SaveToH5py
 from BabelViscoFDTD.PropagationModel import PropagationModel
 from BabelViscoFDTD.tools.RayleighAndBHTE import (InitCuda, InitMetal,
                                                   InitOpenCL)
@@ -98,6 +98,7 @@ class RUN_SIM_BASE(object):
                                     'ShearAtt':0.0}, #Np/m
                 InputFocusStart='',
                 TxSystem='',
+                bTVUS_OPERATION=False,  #enable TVUS pre-processing mode
                 **kargs):
         
         global bGPU_INITIALIZED
@@ -178,6 +179,7 @@ class RUN_SIM_BASE(object):
                                                     OptimizedWeightsFile=OptimizedWeightsFile,
                                                     AIRMASK=AIRMASK,
                                                     TxSystem=TxSystem,
+                                                    bTVUS_OPERATION=bTVUS_OPERATION,
                                                     **kargs)
                     print('  Step 1')
 
@@ -302,6 +304,7 @@ class BabelFTD_Simulations_BASE(object):
                  TxSystem='',
                  TxSet=None, # selected Tx Elements Set, saved with the results
                  element_subsets=None, # {name: [first, last]} element index ranges of the Tx Elements Sets
+                 bTVUS_OPERATION=False, # transvertebra operation
                  **kargs):
         self._MASKFNAME=MASKFNAME
 
@@ -350,6 +353,11 @@ class BabelFTD_Simulations_BASE(object):
         self._TxSystem = TxSystem
         self._TxSet = TxSet
         self._element_subsets = element_subsets or {}
+        self._bTVUS_OPERATION=bTVUS_OPERATION
+
+        if os.environ.get('BABELBRAIN_TSUS_EXVIVO','0') != '0':
+            self._MappingMethod='VertebraMappingV' +os.environ['BABELBRAIN_TSUS_EXVIVO'].strip()
+
 
     def SelectTxSet(self,values):
         '''
@@ -362,7 +370,7 @@ class BabelFTD_Simulations_BASE(object):
         if isinstance(values,dict):
             return {key: entries[first:last+1] for key, entries in values.items()}
         return values[first:last+1]
-
+    
     def CreateSimConditions(self,**kargs):
         raise NotImplementedError("Need to implement this")
 
@@ -387,7 +395,7 @@ class BabelFTD_Simulations_BASE(object):
         if self._CTFNAME is not None and not self._bWaterOnly\
                                      and not self._bForceHomogenousMedium\
                                      and len(self._BenchmarkTestFile)==0:
-            DensityCTMap,DensitCTMapOrig,AirRegions,AllBoneHU,DensityCTIT,LSoSIT,LAttIT=CalculateCTDerivedInfo(
+            DensityCTMap,DensitCTMapOrig,AirRegions,AllBoneHU,DensityCTIT,LSoSIT,LAttIT,SSosIT,SAttIT=CalculateCTDerivedInfo(
                 self._CTFNAME,
                 self._Frequency,
                 bBrainSegmentation,
@@ -423,7 +431,23 @@ class BabelFTD_Simulations_BASE(object):
                 QCorrArr[6:]=self._QCorrection
             else:
                 QCorrArr=np.ones(3+len(DensityCTIT))
-                QCorrArr[2:]=self._QCorrection #This will match r0.4.3
+                if not self._bTVUS_OPERATION:
+                    QCorrArr[2:]=self._QCorrection #This will match r0.4.3
+                else:
+                    if self._MappingMethod in ['Webb-Marsac','VertebraMappingV1']:
+                        QCorrArr[2:]=self._QCorrection #This will match r0.4.3
+                    elif self._MappingMethod in ['VertebraMappingV5']:
+                        self._QCorrection=1.5
+                        QCorrArr[2:]=self._QCorrection #This will match r0.4.3
+                    elif self._MappingMethod in ['VertebraMappingV6']:
+                        self._QCorrection=0.5
+                        QCorrArr[2:]=self._QCorrection #This will match r0.4.3
+                    elif self._MappingMethod in ['VertebraMappingV7']:
+                        self._QCorrection=0.125
+                        QCorrArr[2:]=self._QCorrection #This will match r0.4.3
+                    else:
+                        print('BABELBRAIN_TSUS_EXVIVO leaving QCorrArr as 1.0')
+
 
 
         self._SIM_SETTINGS = self.CreateSimConditions(baseMaterial=Material['Water'],
@@ -478,9 +502,11 @@ class BabelFTD_Simulations_BASE(object):
                     print('Benchmark test with water only case: only one material')
                     break
         elif self._CTFNAME is not None and not self._bWaterOnly:
-            if 'BABEL_PYTEST_PAPER' in os.environ:
+            if 'BABEL_PYTEST_PAPER' in os.environ or os.environ.get('BABELBRAIN_TSUS_EXVIVO','0') !='0':
                 #we skin and Brain as water
                 print('*'*30)
+                if os.environ.get('BABELBRAIN_TSUS_EXVIVO','0') !='0':
+                    print('BABELBRAIN_TSUS_EXVIVO')
                 print('Modeling soft tissue as water')
                 print('*'*30)
                 lMaterials=['Water','Water']
@@ -502,13 +528,13 @@ class BabelFTD_Simulations_BASE(object):
                                             0) 
             #we disable shear when doing mapping as we need to develop in tandem, otherwise it can end with unrealistic
             # Poison coefficient
-            for d,lSoS,lAtt in zip(DensityCTIT,LSoSIT,LAttIT):
+            for d,lSoS,lAtt,sSoS,sAtt in zip(DensityCTIT,LSoSIT,LAttIT,SSosIT,SAttIT):
 
                 self._SIM_SETTINGS.AddMaterial(d, #den
                                         lSoS,
-                                        0,
+                                        sSoS,
                                         lAtt,
-                                        0)
+                                        sAtt)
 
             
             print('Total MAterials',self._SIM_SETTINGS.ReturnArrayMaterial().shape[0])
@@ -884,7 +910,7 @@ class SimulationConditionsBASE(object):
             if not os.path.isfile(OptimizedWeightsFile):
                 raise FileNotFoundError("OptimizedWeightsFile %s does not exist." %(OptimizedWeightsFile))
             self._OptimizedWeightsFile=OptimizedWeightsFile
-            self._OptimizedWeights = ReadFromH5py(OptimizedWeightsFile)['CALIBRATION']
+            self._OptimizedWeights = ReadFromH5pyStream(OptimizedWeightsFile)['CALIBRATION']
 
  
     def AddMaterial(self,Density,LSoS,SSoS,LAtt,SAtt): #add material (Density (kg/m3), long. SoS 9(m/s), shear SoS (m/s), Long. Attenuation (Np/m), shear attenuation (Np/m)
@@ -957,7 +983,7 @@ class SimulationConditionsBASE(object):
         if len(BenchmarkTestFile)==0:
             SmallestSOS=np.min([SmallestSOS[iS[0]],GetSmallestSOS(self._Frequency,bShear=True)])
         else:
-            InputDataBenchmark=ReadFromH5py(BenchmarkTestFile)
+            InputDataBenchmark=ReadFromH5pyStream(BenchmarkTestFile)
             SmallestSOS=1e6
             for e in InputDataBenchmark['Materials']:
                 SmallestSOS=np.min((SmallestSOS,e['LongSoS']))
@@ -1256,10 +1282,23 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
         self._DimDomain[0]=self._N1*SpatialStep
         self._DimDomain[1]=self._N2*SpatialStep
         self._DimDomain[2]=self._N3*SpatialStep
+
+        OverWritePulseLength=0.0
         
         self._TimeSimulation=np.sqrt((self._DimDomain[0]-self._PMLThickness*2*SpatialStep)**2+
                                      (self._DimDomain[1]-self._PMLThickness*2*SpatialStep)**2+
                                      (self._DimDomain[2]-self._PMLThickness*2*SpatialStep)**2)/MatArray[0,1] #time to cross one corner to another
+        if os.environ.get('BABELBRAIN_TSUS_EXVIVO_LONGPULSE','0') != '0':
+            OverWritePulseLength_ms=float(os.environ.get('BABELBRAIN_TSUS_EXVIVO_LONGPULSE','0'))
+            OverWritePulseLength=OverWritePulseLength_ms/1000.0
+
+        if OverWritePulseLength!=0.0:
+            if OverWritePulseLength>self._TimeSimulation:
+                print(f'OverWritePulseLength ({OverWritePulseLength}s) larger than  TimeSimulation ({self._TimeSimulation})s')
+            elif OverWritePulseLength<self._TimeSimulation:
+                print(f'OverWritePulseLength ({OverWritePulseLength}s) smaller than  TimeSimulation ({self._TimeSimulation})s')
+            self._TimeSimulation=OverWritePulseLength
+        
         self._TimeSimulation=np.floor(self._TimeSimulation/self._TemporalStep)*self._TemporalStep
         
         TimeVector=np.arange(0.0,self._TimeSimulation,self._TemporalStep)
@@ -1283,8 +1322,18 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
 
         print('PPP, Subsampling, PPP for sensors ', self._PPP,self._SensorSubSampling, self._PPP/self._SensorSubSampling)
         assert((self._PPP%self._SensorSubSampling)==0)
-        nStepsBack=int(self._NumberCyclesToTrackAtEnd*self._PPP)
-        self._SensorStart=int((TimeVector.shape[0]-nStepsBack)/self._SensorSubSampling)
+       
+        if os.environ.get('BABELBRAIN_TSUS_EXVIVO','0') !='0' and os.environ.get('BABELBRAIN_TSUS_EXVIVO_LONGPULSE','0') =='0':
+                print('BABELBRAIN_TSUS_EXVIVO capturing all time data')
+                self._SensorStart=0 #            
+        else:
+            if os.environ.get('BABELBRAIN_TSUS_EXVIVO_LONGPULSE','0') !='0':
+                self._NumberCyclesToTrackAtEnd = 10
+                print(f'BABELBRAIN_TSUS_EXVIVO capturing {self._NumberCyclesToTrackAtEnd} cycles')
+            nStepsBack=int(self._NumberCyclesToTrackAtEnd*self._PPP)
+            self._SensorStart=int((TimeVector.shape[0]-nStepsBack)/self._SensorSubSampling)
+            if self._SensorStart<0:
+                self._SensorStart=0
 
         self._SubAirRegions=None
         #we add the material map
@@ -1474,9 +1523,10 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
             Oz=np.array([1])
         else:
             TypeSource=0 #particle source
-            Ox=np.zeros(self._MaterialMap.shape) 
-            Oy=np.zeros(self._MaterialMap.shape) 
-            Oz=np.ones(self._MaterialMap.shape)/self._FactorConvPtoU
+            # float32, as used by the solver, so the arrays are passed without conversion copies
+            Ox=np.zeros(self._MaterialMap.shape,np.float32)
+            Oy=np.zeros(self._MaterialMap.shape,np.float32)
+            Oz=np.full(self._MaterialMap.shape,1.0/self._FactorConvPtoU,np.float32)
 
         if bRefocused==False:      
             self._Sensor,LastMap,self._DictPeakValue,InputParam=PModel.StaggeredFDTD_3D_with_relaxation(
@@ -1663,6 +1713,8 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
             self._InPeakValue=self._DictPeakValue['Pressure']
             self._PressMapFourier*=2/self._Sensor['time'].size
             print('Elapsed time doing phase and amp extraction from Fourier (s)',time.time()-t0)
+
+
             
             if bDoRefocusing:
                 self._SensorBack['Pressure']=np.ascontiguousarray(self._SensorBack['Pressure'])
@@ -2023,6 +2075,14 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
         DataForSim['SpatialStep']=self._SpatialStep
         DataForSim['TargetLocation']=TargetLocation
         DataForSim['zLengthBeyonFocalPoint']=self._zLengthBeyonFocalPointWhenNarrow
+        if os.environ.get('BABELBRAIN_TSUS_EXVIVO','0') != '0':
+            print('BABELBRAIN_TSUS_EXVIVO Saving Sensor data')
+            DataForSim['Sensor']=self._Sensor
+            DataForSim['SensorMap']=self._SensorMap
+            DataForSim['SensorIndex']=self._InputParam-1
+            if hasattr(self,'_MaterialMapNoCT'): #if not present, this means this a water simulation
+                DataForSim['SensorMaterialMap']=self._MaterialMapNoCT
+                        
         if hasattr(self,'_SourceMapRayleigh'):
             DataForSim['SourcePlane']=self._SourceMapRayleigh[self._PMLThickness:-self._PMLThickness,
                                                             self._PMLThickness:-self._PMLThickness]

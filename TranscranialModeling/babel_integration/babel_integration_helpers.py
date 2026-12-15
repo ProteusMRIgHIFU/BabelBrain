@@ -24,7 +24,8 @@ import scipy
 import SimpleITK as sitk
 from scipy import interpolate
 
-from BabelViscoFDTD.H5pySimple import ReadFromH5py
+from BabelViscoFDTD.H5pySimple import ReadFromH5pyStream
+from BabelViscoFDTD.tools.RayleighAndBHTE import SpeedofSoundWater
 
 # Artifact recording (see BabelBrain/ArtifactIO.py). Guarded so this module still
 # imports if ArtifactIO isn't on the path; a no-op unless BABEL_ARTIFACT_LOG is set.
@@ -35,6 +36,17 @@ try:
 except ImportError:
     def _rec_artifact(_p, **_k):
         return _p
+# Faster .nii.gz writing (see BabelBrain/FastGzip.py); plain nibabel/SimpleITK
+# if it isn't on the path.
+try:
+    from FastGzip import save_nifti, write_sitk
+except ImportError:
+    def save_nifti(img, path):
+        img.to_filename(str(path))
+        return path
+    def write_sitk(img, path):
+        sitk.WriteImage(img, str(path))
+        return path
 from Utils.paths import bundle_root
 
 np.seterr(divide='raise')
@@ -46,7 +58,7 @@ _IS_MAC = platform.system() == 'Darwin'
 
 DbToNeper=1/(20*np.log10(np.exp(1)))
 
-_MapPichardo = ReadFromH5py(os.path.join(bundle_root(__file__), 'MapPichardo.h5'))
+_MapPichardo = ReadFromH5pyStream(os.path.join(bundle_root(__file__), 'MapPichardo.h5'))
 if scipy.__version__>"1.14.0":
     interp2d=interpolate.RectBivariateSpline
     _PichardoSOS=interp2d(_MapPichardo['rho'], _MapPichardo['freq'], _MapPichardo['MapSoS'],kx=1,ky=1)
@@ -170,6 +182,13 @@ def GetSmallestSOS(frequency,bShear=False):
     
     if bShear:
         SoS=np.min([SoS,DensityToSSoSPichardo(1000.0)])
+
+    if os.environ.get('BABELBRAIN_TSUS_EXVIVO','0')  in ['2','3','4']:
+        SoS=954.58370048
+        print(('*'*80+'\n')*5)
+        print(f'BABELBRAIN_TSUS_EXVIVO setting SoS manually for ExVivo Test')
+        print(('*'*80+'\n')*5)
+        
     print('GetSmallestSOS',SoS)
     return SoS
 
@@ -313,6 +332,30 @@ def HUtoDensityMarsac(hu_in):
     rhomin=1000.0
     rhomax=2700.0
     return rhomin+ (rhomax-rhomin)*hu_in/hu_in.max()
+
+def HUtoDensityXu(hu_in):
+    '''
+        Convert Hounsfield Units to density using Marsac model.
+        
+        using Rui Xu's air-water based calibration
+        
+        Parameters
+        ----------
+        hu_in : array-like or float
+            Hounsfield Unit values.
+        
+        Returns
+        -------
+        float or np.ndarray
+            Density values (kg/m³).
+        '''
+
+    h_water = 1.523 
+    h_air = -1000.21
+    Beta=1.0/(h_water-h_air)
+    Gamma=-h_air/(h_water-h_air)
+    return ( Beta * hu_in + Gamma) *1000.0
+
 
 def HUtoDensityUCLLowEnergy(hu_in):
     '''
@@ -578,6 +621,30 @@ def HUtoLongSpeedofSoundWebb(hu, params=['GE','120','B','','0.5, 0.6']):
 
     return sel.iloc[0]['Slope']*hu + sel.iloc[0]['Intercept']*1000.0
 
+def DensitytoLSOSXu(density):
+    '''
+    Convert tissue density to longitudinal speed of sound using Rui Xu papers.
+    
+    Linear mapping between minimum and maximum sound velocities based on density range.
+    
+    Parameters
+    ----------
+    density : array-like or float
+        Tissue density (kg/m³).
+    
+    Returns
+    -------
+    float or np.ndarray
+        Longitudinal speed of sound (m/s).
+    '''
+    if os.environ.get('BABELBRAIN_TSUS_EXVIVO','0')!='0': #if ex vivo we use 20 degrees wateter temperatyer
+        WaterTemp=20.0
+    else:
+        WaterTemp=37.0
+
+    c_Water=SpeedofSoundWater(WaterTemp)
+    return 0.35*(density-1000.0)+c_Water
+
 
 def DensityToLSOSPichardo(density, frequency):
     '''
@@ -747,7 +814,7 @@ def SaveNiftiEnforcedISO(nii_in, fn):
     try:
         pre=sitk.ReadImage(fn_unc)
         pre.SetSpacing([res,res,res])
-        sitk.WriteImage(pre, newfn)
+        write_sitk(pre, newfn)
         os.remove(fn_unc)
     except:
         try: #lets try with a clean affine
@@ -757,7 +824,7 @@ def SaveNiftiEnforcedISO(nii_in, fn):
             nii.to_filename(fn_unc)
             pre=sitk.ReadImage(fn_unc)
             pre.SetSpacing([res,res,res])
-            sitk.WriteImage(pre, newfn)
+            write_sitk(pre, newfn)
             os.remove(fn_unc)
         except: #last resource is to use flirt
             res = '%6.5f' % (res)
@@ -808,7 +875,7 @@ def ResaveNormalized(rpath, mask,bApplyOnlyMask=False):
     if not bApplyOnlyMask:
         ResultsData/=ResultsData.max()
     NormalizedNifti=nibabel.Nifti1Image(ResultsData.astype(np.float32),Results.affine,header=Results.header)
-    NormalizedNifti.to_filename(NRPath)
+    save_nifti(NormalizedNifti,NRPath)
     _rec_artifact(NRPath)
 
 def compute_sdr_from_rays(volume, skull_mask, spacing_mm=(1.0, 1.0),
@@ -955,9 +1022,11 @@ def CalculateCTDerivedInfo(CTFNAME,
         AllBoneHU = DensityToHUBony(DensityCTIT)
         print('min, max HU',AllBoneHU.min(),AllBoneHU.max())
 
+    SSosIT=np.zeros(len(AllBoneHU))
+    SAttIT=np.zeros(len(AllBoneHU))
 
     Porosity=HUtoPorosity(AllBoneHU)
-    if MappingMethod=='Webb-Marsac':
+    if MappingMethod in ['Webb-Marsac','VertebraMappingV1','VertebraMappingV5']:
         if bDensity == False:
             if bPETRA: #we use Bjorn's formula to convert to Density
                 print('Using SimNIBS petra to density')
@@ -968,7 +1037,7 @@ def CalculateCTDerivedInfo(CTFNAME,
         print('Using CT combination', CTMapCombo)
         LSoSIT = HUtoLongSpeedofSoundWebb(AllBoneHU,params=CTMapCombo)
         LAttIT = HUtoAttenuationWebb(AllBoneHU,Frequency,params=CTMapCombo)
-    elif MappingMethod=='Aubry':
+    elif MappingMethod in ['Aubry','VertebraMappingV7']:
         if bDensity == False:
             DensityCTIT = PorositytoDensity(Porosity)
         LSoSIT = PorositytoLSOS(Porosity)
@@ -978,7 +1047,7 @@ def CalculateCTDerivedInfo(CTFNAME,
             DensityCTIT=HUtoDensityAirTissue(AllBoneHU)
         LSoSIT=DensityToLSOSPichardo(DensityCTIT,Frequency)
         LAttIT=DensityToLAttPichardo(DensityCTIT,Frequency)
-    elif MappingMethod=='McDannold':
+    elif MappingMethod in ['McDannold','VertebraMappingV8']:
         if bDensity == False:
             DensityCTIT=HUtoDensityAirTissue(AllBoneHU)
         LSoSIT=DensityToLSOSMcDannold(DensityCTIT)
@@ -990,18 +1059,34 @@ def CalculateCTDerivedInfo(CTFNAME,
             DensityCTIT=HUtoDensityMarsac(AllBoneHU)
         LSoSIT=DensitytoLSOSMarsac(DensityCTIT)
         LAttIT = PorositytoLAtt(AllBoneHU,Frequency)
-    elif MappingMethod=='Pichardo-Marsac':
+    elif MappingMethod in ['Pichardo-Marsac','VertebraMappingV6']:
         #Marsac did not calculate attenuation... we use Aubry's old
         if bDensity == False:
             DensityCTIT=HUtoDensityMarsac(AllBoneHU)
-        LSoSIT=DensityToLSOSPichardo(DensityCTIT,Frequency)
-        LAttIT=DensityToLAttPichardo(DensityCTIT,Frequency)
+        LSoSIT=DensityToLSOSPichardo(DensityCTIT,Frequency).flatten()
+        LAttIT=DensityToLAttPichardo(DensityCTIT,Frequency).flatten()
     elif MappingMethod=='McDannold-Marsac':
         #Marsac did not calculate attenuation... we use Aubry's old
         if bDensity == False:
             DensityCTIT=HUtoDensityMarsac(AllBoneHU)
         LSoSIT=DensityToLSOSMcDannold(DensityCTIT)
         LAttIT=DensityToLAttMcDannold(DensityCTIT,Frequency)
+    elif MappingMethod == 'VertebraMappingV2':
+        DensityCTIT=HUtoDensityXu(AllBoneHU)
+        LSoSIT=DensitytoLSOSXu(DensityCTIT)
+        LAttIT=DensityToLAttPichardo(DensityCTIT,Frequency).flatten()
+        SSosIT=1400/2250 * LSoSIT
+        SAttIT=90/85*LAttIT
+    elif MappingMethod == 'VertebraMappingV3':
+        DensityCTIT=HUtoDensityXu(AllBoneHU)
+        LSoSIT=DensitytoLSOSXu(DensityCTIT)
+        LAttIT=DensityToLAttPichardo(DensityCTIT,Frequency).flatten()
+        SSosIT=1400/2250 * LSoSIT
+        SAttIT=np.ones(LAttIT.shape)*FitAttBoneShear(Frequency) #using now as shear paper
+    elif MappingMethod == 'VertebraMappingV4':
+        DensityCTIT=HUtoDensityXu(AllBoneHU)
+        LSoSIT=DensitytoLSOSXu(DensityCTIT)
+        LAttIT=DensityToLAttPichardo(DensityCTIT,Frequency).flatten()
     else:
         raise ValueError('Unknown mapping method -' +MappingMethod )
 
@@ -1012,7 +1097,7 @@ def CalculateCTDerivedInfo(CTFNAME,
     print("maximum CT index map value",DensityCTMap.max())
     print(" CT Map unique values",np.unique(DensityCTMap).shape)
 
-    return DensityCTMap,DensitCTMapOrig,AirRegions,AllBoneHU,DensityCTIT,LSoSIT,LAttIT
+    return DensityCTMap,DensitCTMapOrig,AirRegions,AllBoneHU,DensityCTIT,LSoSIT,LAttIT,SSosIT,SAttIT
 
 def CreateMaterialMaps(N1,N2,N3,
                        SkullMaskDataOrig,

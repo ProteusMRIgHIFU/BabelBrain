@@ -5,11 +5,12 @@ import time
 from multiprocessing import Process, Queue
 
 import numpy as np
-from BabelViscoFDTD.H5pySimple import ReadFromH5py
+from BabelViscoFDTD.H5pySimple import ReadFromH5pyStream
 from PySide6.QtCore import QObject, Signal, Slot
 from PySide6.QtWidgets import QMessageBox
 
 from babel_transducers.transducer_templates.babel_base_tx import BabelBaseTx, AddTxSet, RestoreTxSet
+from Localization import TR
 from CalculateFieldProcess import CalculateFieldProcess
 from GUIComponents.ScrollBars import ScrollBars as WidgetScrollBars
 
@@ -75,7 +76,7 @@ class FocusedAnnularArrayTx(BabelBaseTx):
         print('WaterSolName',self._WaterSolName)
 
     def _PromptReuseOrRecalc(self):
-        Skull=ReadFromH5py(self._FullSolName)
+        Skull=ReadFromH5pyStream(self._FullSolName)
 
         if self._KeyCorrection in self._MainApp.Config and\
             not self._MainApp.bHasTxWeights():
@@ -94,7 +95,7 @@ class FocusedAnnularArrayTx(BabelBaseTx):
                                 "TxMechanicalAdjustmentX=%3.2f\n" %(Skull['TxMechanicalAdjustmentX']*1e3)+
                                 "TxMechanicalAdjustmentY=%3.2f\n" %(Skull['TxMechanicalAdjustmentY']*1e3)+
                                 "DistanceSkin=%3.2f\n" %(DistanceSkin)+
-                                "Do you want to recalculate?\nSelect No to reload",
+                                TR("Do you want to recalculate?\nSelect No to reload"),
             QMessageBox.Yes | QMessageBox.No)
 
         if ret == QMessageBox.Yes:

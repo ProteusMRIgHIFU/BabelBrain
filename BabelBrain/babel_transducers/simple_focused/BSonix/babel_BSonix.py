@@ -2,11 +2,11 @@
 import os
 
 import numpy as np
-from BabelViscoFDTD.H5pySimple import ReadFromH5py
+from BabelViscoFDTD.H5pySimple import ReadFromH5pyStream
 from PySide6.QtCore import Slot
 from PySide6.QtWidgets import QMessageBox
 from trimesh import creation
-
+from Localization import TR
 from babel_transducers.simple_focused.BSonix.BSonix_form import BSonixForm
 from babel_transducers.transducer_templates.babel_simple_focused_tx import SimpleFocusedTx, DistanceOutPlaneToFocus
 from GUIComponents.ScrollBars import ScrollBars as WidgetScrollBars
@@ -68,15 +68,15 @@ class BSonix(SimpleFocusedTx):
         print('WaterSolName',self._WaterSolName)
 
     def _PromptReuseOrRecalc(self):
-        Skull=ReadFromH5py(self._FullSolName)
+        Skull=ReadFromH5pyStream(self._FullSolName)
 
         DistanceSkin = self.Widget._ZMaxSkin - Skull['TxMechanicalAdjustmentZ']*1e3
 
-        ret = QMessageBox.question(self,'', "Acoustic sim files already exist with:.\n"+
+        ret = QMessageBox.question(self,'', TR("Acoustic sim files already exist with:.\n")+
                                 "TxMechanicalAdjustmentX=%3.2f\n" %(Skull['TxMechanicalAdjustmentX']*1e3)+
                                 "TxMechanicalAdjustmentY=%3.2f\n" %(Skull['TxMechanicalAdjustmentY']*1e3)+
                                  "DistanceSkin=%3.2f\n" %(DistanceSkin)+
-                                "Do you want to recalculate?\nSelect No to reload",
+                                TR("Do you want to recalculate?\nSelect No to reload"),
             QMessageBox.Yes | QMessageBox.No)
 
         if ret == QMessageBox.Yes:

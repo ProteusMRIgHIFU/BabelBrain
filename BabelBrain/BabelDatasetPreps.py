@@ -45,6 +45,8 @@ try:
 except Exception:
     def _rec_artifact(_p, **_k):
         return _p
+# Faster .nii.gz writing (see FastGzip.py)
+from FastGzip import save_nifti
 try:
     import CTZTEProcessing
 except:
@@ -81,7 +83,15 @@ def smooth(inputModel, method='Laplace', iterations=30, laplaceRelaxationFactor=
     return smoothing.GetOutput()
 
 def MaskToStl(binmask,affine):
-    pvvol=pv.wrap(binmask.astype(np.float32))
+    #marching cubes does not cap the isosurface at the limits of the array, so a mask
+    #touching the array boundary produces an open surface. Pad with one empty voxel layer
+    #so there is always background to close against, and compensate the shift below.
+    if os.environ.get('BABELBRAIN_TSUS_EXVIVO','0') != '0':
+        #we just do this for the exact case of TSUS testing
+        binmask=np.pad(binmask.astype(np.float32),1,mode='constant',constant_values=0.0)
+        pvvol=pv.wrap(binmask)
+    else:
+        pvvol=pv.wrap(binmask.astype(np.float32))
     surface=pvvol.contour(isosurfaces=np.array([0.9]))
     
     with tempfile.TemporaryDirectory() as tmpdirname:
@@ -100,7 +110,14 @@ def MaskToStl(binmask,affine):
         writer.Write()
 
         meshsurface=trimesh.load_mesh(tmpdirname+os.sep+'__t.stl')
-        nP=(affine[:3,:3]@meshsurface.vertices.T).T
+        if os.environ.get('BABELBRAIN_TSUS_EXVIVO','0') != '0':
+            if not meshsurface.is_watertight:
+                nOpen=len(trimesh.grouping.group_rows(meshsurface.edges_sorted,require_count=1))
+                print('BABELBRAIN_TSUS_EXVIVO Warning: MaskToStl produced a non-watertight mesh, %i open edges' % nOpen)
+            #undo the one-voxel padding applied before contouring
+            nP=(affine[:3,:3]@(meshsurface.vertices-1.0).T).T
+        else:
+            nP=(affine[:3,:3]@meshsurface.vertices.T).T
         nP[:,0]+=affine[0,3]
         nP[:,1]+=affine[1,3]
         nP[:,2]+=affine[2,3]
@@ -416,7 +433,8 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
                                 bSaveCTMaximized=False,
                                 bExtractAirRegions=True,
                                 TrajectoryNumber=0,
-                                RegionAirCT=[-1200,-400],
+                                RegionAirCT=[-1200,-400],#created reduced FOV
+                                bTVUS_OPERATION=False,  #enable TVUS pre-processing mode
                                 bFlipINifti=False,
                                 bFlipJNifti=False): #created reduced FOV
     '''
@@ -472,6 +490,9 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
     skull_stl=outputfilenames['Skull_STL']
     csf_stl=outputfilenames['CSF_STL']
     skin_stl=outputfilenames['Skin_STL']
+
+    if bTVUS_OPERATION:
+        print('CTS:L3:S1: Running TVUS (Trans Spine Ultrasound Stimulation) pre-processing mode')
     
     if bForceFullRecalculation==False:
         with CodeTimer("CTS:L3:S1: Checking if previously generated files can be reused", unit="s"):
@@ -498,6 +519,9 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
 
             BoneRegion=(charmdata>0) & (charmdata!=5) #this mimics what the old headreco does for bone
             CSFRegion=(charmdata==1) | (charmdata==2) | (charmdata==3) | (charmdata==9) #this mimics what the old headreco does for skin
+            if bTVUS_OPERATION and os.environ.get('BABELBRAIN_TSUS_EXVIVO','0') != '0':
+                print('BABELBRAIN_TSUS_EXVIVO:Using eroded AllTissueRegion for CSF region')
+                CSFRegion=ndimage.binary_erosion(AllTissueRegion,iterations=10) # for ex vivo, we just do a dummy region
             with CodeTimer("CTS:L3:S1: charm surface recon",unit='s'):
                 skin_mesh=MaskToStl(AllTissueRegion,charm.affine)
                 csf_mesh=MaskToStl(CSFRegion,charm.affine)
@@ -589,6 +613,7 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
     TransformationCone[0:3,0:3]=RMat
 
     Cone.apply_transform(TransformationCone)
+    Cone.export(os.path.split(skin_stl)[0]+'/cone.stl')
 
     CumulativeTransform=TransformationCone.copy()
 
@@ -810,25 +835,29 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
     else:
         if bReuseFiles:
             # Grab previously generated mask
-            fct = S1_file_manager.load_file(prevoutputfilenames['ReuseMask'])
-
-            # Load in appropriate rCT and resave fct under current file name
-            if CTType in [2,3]:
-                rCT = S1_file_manager.load_file(outputfilenames['pCTfname'])
-                S1_file_manager.save_file(file_data=fct,filename=outputfilenames['ReuseMask'],precursor_files=outputfilenames['pCTfname'])
-            else:
-                if CoregCT_MRI == 0:
-                    rCT = S1_file_manager.load_file(inputfilenames['ExtraScan'])
-                    S1_file_manager.save_file(file_data=fct,filename=outputfilenames['ReuseMask'],precursor_files=[outputfilenames['ReuseSimbNIBS'],outputfilenames['Skull_STL'],outputfilenames['CSF_STL'],outputfilenames['Skin_STL']])
-                elif CoregCT_MRI == 1:
-                    rCT = S1_file_manager.load_file(outputfilenames['CTInT1W'])
-                    S1_file_manager.save_file(file_data=fct,filename=outputfilenames['ReuseMask'],precursor_files=outputfilenames['CTInT1W'])
+            try:
+                fct = S1_file_manager.load_file(prevoutputfilenames['ReuseMask'])
+        
+                # Load in appropriate rCT and resave fct under current file name
+                if CTType in [2,3]:
+                    rCT = S1_file_manager.load_file(outputfilenames['pCTfname'])
+                    S1_file_manager.save_file(file_data=fct,filename=outputfilenames['ReuseMask'],precursor_files=outputfilenames['pCTfname'])
                 else:
-                    rCT = S1_file_manager.load_file(outputfilenames['T1WinCT'])
-                    S1_file_manager.save_file(file_data=fct,filename=outputfilenames['ReuseMask'],precursor_files=outputfilenames['T1WinCT'])
+                    if CoregCT_MRI == 0:
+                        rCT = S1_file_manager.load_file(inputfilenames['ExtraScan'])
+                        S1_file_manager.save_file(file_data=fct,filename=outputfilenames['ReuseMask'],precursor_files=[outputfilenames['ReuseSimbNIBS'],outputfilenames['Skull_STL'],outputfilenames['CSF_STL'],outputfilenames['Skin_STL']])
+                    elif CoregCT_MRI == 1:
+                        rCT = S1_file_manager.load_file(outputfilenames['CTInT1W'])
+                        S1_file_manager.save_file(file_data=fct,filename=outputfilenames['ReuseMask'],precursor_files=outputfilenames['CTInT1W'])
+                    else:
+                        rCT = S1_file_manager.load_file(outputfilenames['T1WinCT'])
+                        S1_file_manager.save_file(file_data=fct,filename=outputfilenames['ReuseMask'],precursor_files=outputfilenames['T1WinCT'])
 
-            rCTdata=rCT.get_fdata(dtype=np.float32)
-        else:
+                rCTdata=rCT.get_fdata(dtype=np.float32)
+            except:
+                print('Unable to reuse files, recalculating')
+                bReuseFiles=False
+        if not bReuseFiles:
             if CTType in [2,3]:
                 print('Processing ZTE/PETRA to pCT')
                 bIsPetra = CTType==3
@@ -934,12 +963,14 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
             ndataCTForAir=ndataCT.copy()
             ndataCT[nfct==False]=0
 
+        
         with CodeTimer("CTS:L3:S1: CT/Density binary_dilation",unit='s'):
             BinMaskConformalCSFRot= ndimage.binary_dilation(BinMaskConformalCSFRot,iterations=6)
             gc.collect()
-        
-        FinalMask[BinMaskConformalCSFRot]=4  
-        FinalMask[BinMaskConformalSkullRot==1]=4
+    
+        FinalMask[BinMaskConformalCSFRot]=4
+        if not bTVUS_OPERATION:
+            FinalMask[BinMaskConformalSkullRot==1]=4
         #brain
         FinalMask[nfct]=2  #bone
         #we do a cleanup of islands of skin that are isolated between the skull region and brain region, we assume all except the largest one are brain tissue
@@ -999,7 +1030,7 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
             nCTFinal=nibabel.Nifti1Image(ndataCTMap, finalCTaffine)
             S1_file_manager.save_file(file_data=nCTFinal,filename=outputfilenames['CTfname'],precursor_files=outputfilenames['ReuseMask'])
 
-        if bExtractAirRegions:
+        if bExtractAirRegions and not bTVUS_OPERATION:
             with CodeTimer("CTS:L3:S1: Extracting air regions",unit='s'):
                 AirRegions=(ndataCTForAir >= RegionAirCT[0]) & (ndataCTForAir <= RegionAirCT[1])
                 if MedianFilter is None:
@@ -1018,7 +1049,7 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
                 AirRegions=nibabel.Nifti1Image(AirRegions, affineair)
                 outname=os.path.dirname(T1Conformal_nii)+os.sep+prefix+'AirRegions.nii.gz'
 
-                AirRegions.to_filename(outname)
+                save_nifti(AirRegions,outname)
                 _rec_artifact(outname)
 
     with CodeTimer("CTS:L3:S1: final median filter ",unit='s'):
@@ -1075,7 +1106,7 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
     
     FinalMask[LocFocalPoint[0],LocFocalPoint[1],LocFocalPoint[2]]=5 #focal point location
 
-    if CT_or_ZTE_input is not None:
+    if CT_or_ZTE_input is not None and not bTVUS_OPERATION:
         with CodeTimer("CTS:L3:S1: Final cleanup of prefocal region",unit='s'):
             FinalMask=np.flip(FinalMask,axis=2)
             Rloc = np.array(np.where(FinalMask==5)).flatten()
@@ -1090,7 +1121,7 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
             
             FinalMask=np.flip(FinalMask,axis=2)
 
-    if bSegmentBrainTissue:
+    if bSegmentBrainTissue and not bTVUS_OPERATION:
 
         # we just need an empty file to pass matrx size and affine
         emptyNifti =   nibabel.Nifti1Image(FinalMask*0, affine=baseaffineRot)
@@ -1098,7 +1129,7 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
         with CodeTimer("CTS:L3:S1: Upscaling final tissue to recover GM and WM masks",unit='s'):
             with tempfile.TemporaryDirectory() as tmpdirname:
                 ename=os.path.join(tmpdirname,'empty.nii.gz')
-                emptyNifti.to_filename(ename)
+                save_nifti(emptyNifti,ename)
                 outname = os.path.join(tmpdirname,'out.nii.gz')
                 RunMeshConv(ename,mshfile,outname,SimbNINBSRoot=SimbNINBSRoot)
                 upScaleMask=nibabel.load(outname).get_fdata().astype(np.int8)

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QListWidget,
                                QSpinBox, QFormLayout, QMessageBox, QDialogButtonBox,
                                QCheckBox, QFileDialog, QWidget)
 from PySide6.QtCore import Qt
+from Localization import TR
 
 import RemoteServers
 
@@ -29,7 +30,7 @@ def _file_row(edit):
     h = QHBoxLayout(row)
     h.setContentsMargins(0, 0, 0, 0)
     h.addWidget(edit)
-    browse = QPushButton("Browse…")
+    browse = QPushButton(TR("Browse…"))
 
     def _pick():
         path, _ = QFileDialog.getOpenFileName(
@@ -49,7 +50,7 @@ class RemoteServerEditDialog(QDialog):
 
     def __init__(self, parent=None, server=None):
         super().__init__(parent)
-        self.setWindowTitle("Remote server")
+        self.setWindowTitle(TR("Remote server"))
         server = server or {}
         form = QFormLayout()
         self.nameEdit = QLineEdit(server.get('name', ''))
@@ -59,22 +60,22 @@ class RemoteServerEditDialog(QDialog):
         self.portSpin.setValue(int(server.get('port', 8760) or 8760))
         self.tokenEdit = QLineEdit(server.get('token') or '')
         self.tokenEdit.setEchoMode(QLineEdit.Password)
-        self.tokenEdit.setPlaceholderText("(leave empty if the server needs no token)")
+        self.tokenEdit.setPlaceholderText(TR("(leave empty if the server needs no token)"))
         form.addRow("Name:", self.nameEdit)
         form.addRow("Host / IP:", self.hostEdit)
         form.addRow("Port:", self.portSpin)
         form.addRow("Token:", self.tokenEdit)
 
         # -- TLS / HTTPS --
-        self.httpsCheck = QCheckBox("Use HTTPS (TLS)")
+        self.httpsCheck = QCheckBox(TR("Use HTTPS (TLS)"))
         self.httpsCheck.setChecked(bool(server.get('https', False)))
         self.cafileEdit = QLineEdit(server.get('cafile') or '')
-        self.cafileEdit.setPlaceholderText("(CA bundle — only for a private / self-signed cert)")
+        self.cafileEdit.setPlaceholderText(TR("(CA bundle — only for a private / self-signed cert)"))
         self.clientCertEdit = QLineEdit(server.get('client_cert') or '')
-        self.clientCertEdit.setPlaceholderText("(client cert PEM — only for mutual TLS)")
+        self.clientCertEdit.setPlaceholderText(TR("(client cert PEM — only for mutual TLS)"))
         self.clientKeyEdit = QLineEdit(server.get('client_key') or '')
-        self.clientKeyEdit.setPlaceholderText("(client key PEM — only for mutual TLS)")
-        self.insecureCheck = QCheckBox("Skip certificate verification (testing only — unsafe)")
+        self.clientKeyEdit.setPlaceholderText(TR("(client key PEM — only for mutual TLS)"))
+        self.insecureCheck = QCheckBox(TR("Skip certificate verification (testing only — unsafe)"))
         self.insecureCheck.setChecked(bool(server.get('insecure', False)))
         form.addRow(self.httpsCheck)
         form.addRow("CA file:", _file_row(self.cafileEdit))
@@ -103,15 +104,15 @@ class RemoteServerEditDialog(QDialog):
 
     def _accept(self):
         if not self.nameEdit.text().strip():
-            QMessageBox.warning(self, "Missing name", "Please give the server a name.")
+            QMessageBox.warning(self, TR("Missing name"), TR("Please give the server a name."))
             return
         if not self.hostEdit.text().strip():
-            QMessageBox.warning(self, "Missing host", "Please provide a host or IP.")
+            QMessageBox.warning(self, TR("Missing host"), TR("Please provide a host or IP."))
             return
         if (self.httpsCheck.isChecked() and self.clientCertEdit.text().strip()
                 and not self.clientKeyEdit.text().strip()):
-            QMessageBox.warning(self, "Missing client key",
-                                "Mutual TLS needs both a client cert and a client key.")
+            QMessageBox.warning(self, TR("Missing client key"),
+                                TR("Mutual TLS needs both a client cert and a client key."))
             return
         self.accept()
 
@@ -133,16 +134,16 @@ class RemoteServerManagerDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Add / remove remote server")
+        self.setWindowTitle(TR("Add / remove remote server"))
         self.resize(460, 320)
 
         self.listWidget = QListWidget()
         self.listWidget.itemDoubleClicked.connect(lambda *_: self._edit())
 
-        addBtn = QPushButton("Add…")
-        editBtn = QPushButton("Edit…")
-        removeBtn = QPushButton("Remove")
-        testBtn = QPushButton("Test")
+        addBtn = QPushButton(TR("Add…"))
+        editBtn = QPushButton(TR("Edit…"))
+        removeBtn = QPushButton(TR("Remove"))
+        testBtn = QPushButton(TR("Test"))
         addBtn.clicked.connect(self._add)
         editBtn.clicked.connect(self._edit)
         removeBtn.clicked.connect(self._remove)
@@ -162,7 +163,7 @@ class RemoteServerManagerDialog(QDialog):
         closeBox.accepted.connect(self.accept)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Servers that can run BabelBrain simulations for this client:"))
+        layout.addWidget(QLabel(TR("Servers that can run BabelBrain simulations for this client:")))
         layout.addLayout(row)
         layout.addWidget(closeBox)
         _style(self)
@@ -208,8 +209,8 @@ class RemoteServerManagerDialog(QDialog):
         srv = self._selected()
         if srv is None:
             return
-        if QMessageBox.question(self, "Remove server",
-                                "Remove '%s'?" % srv['name']) == QMessageBox.Yes:
+        if QMessageBox.question(self, TR("Remove server"),
+                                TR("Remove '%s'?") % srv['name']) == QMessageBox.Yes:
             RemoteServers.remove(srv['name'])
             self._reload()
 
@@ -242,5 +243,5 @@ class RemoteServerManagerDialog(QDialog):
             else:
                 QMessageBox.information(self, "Connection OK", summary)
         else:
-            QMessageBox.critical(self, "Connection failed",
-                                 "Could not connect to '%s':\n\n%s" % (srv['name'], info))
+            QMessageBox.critical(self, TR("Connection failed"),
+                                 TR("Could not connect to '%s':\n\n%s") % (srv['name'], info))

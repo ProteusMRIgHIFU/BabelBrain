@@ -5,10 +5,10 @@ import time
 from multiprocessing import Process, Queue
 
 import numpy as np
-from BabelViscoFDTD.H5pySimple import ReadFromH5py
+from BabelViscoFDTD.H5pySimple import ReadFromH5pyStream
 from PySide6.QtCore import QObject, Signal, Slot
 from PySide6.QtWidgets import QMessageBox
-
+from Localization import TR
 from babel_transducers.transducer_templates.babel_base_tx import BabelBaseTx
 from CalculateFieldProcess import CalculateFieldProcess
 from GUIComponents.ScrollBars import ScrollBars as WidgetScrollBars
@@ -91,17 +91,17 @@ class SimpleFocusedTx(BabelBaseTx):
         self._Diameter = self.Widget.DiameterSpinBox.value()
 
     def _PromptReuseOrRecalc(self):
-        Skull=ReadFromH5py(self._FullSolName)
+        Skull=ReadFromH5pyStream(self._FullSolName)
 
         DistanceSkin = self.Widget._ZMaxSkin - Skull['TxMechanicalAdjustmentZ']*1e3
 
-        ret = QMessageBox.question(self,'', "Acoustic sim files already exist with:.\n"+
+        ret = QMessageBox.question(self,'', TR("Acoustic sim files already exist with:.\n")+
                                 "FocalLength=%3.2f\n" %(Skull['FocalLength']*1e3)+
                                 "Diameter=%3.2f\n" %(Skull['Aperture']*1e3)+
                                 "TxMechanicalAdjustmentX=%3.2f\n" %(Skull['TxMechanicalAdjustmentX']*1e3)+
                                 "TxMechanicalAdjustmentY=%3.2f\n" %(Skull['TxMechanicalAdjustmentY']*1e3)+
                                 "DistanceSkin=%3.2f\n" %(DistanceSkin)+
-                                "Do you want to recalculate?\nSelect No to reload",
+                                TR("Do you want to recalculate?\nSelect No to reload"),
             QMessageBox.Yes | QMessageBox.No)
 
         if ret == QMessageBox.Yes:

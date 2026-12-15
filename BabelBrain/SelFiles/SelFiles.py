@@ -6,10 +6,11 @@ import sys
 from pathlib import Path
 
 import yaml
-from PySide6.QtCore import QAbstractTableModel, Qt, Slot
+from PySide6.QtCore import QAbstractTableModel, Qt, Slot, QRect
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog,
-                               QMessageBox, QStyle, QWidget)
-
+                               QMessageBox, QStyle, QWidget, QLabel,QComboBox)
+import Localization
+from Localization import TR
 from BuildInfo import TitleSuffix
 from CreateTransducers.transducer_creator import (CustomTransducer,
                                                   get_class_name)
@@ -24,7 +25,7 @@ from TranscranialModeling.babel_integration.babel_integration_helpers import Spe
 # You need to run the following command to generate the ui_form.py file
 #     pyside6-uic form.ui -o ui_form.py, or
 #     pyside2-uic form.ui -o ui_form.py
-from .ui_form import Ui_Dialog
+from .ui_form import Ui_SelFilesDialog
 from Utils.paths import bundle_root, custom_transducers_root
 from Utils.transducer_registry import DEFAULT_TRANSDUCERS
 
@@ -144,14 +145,15 @@ def ValidThermalProfile(fProf):
 
 
 class SelFiles(QDialog):
-    def __init__(self, parent=None, Trajectory='', T1W='',
-                 SimbNIBS='', CTType=0, CoregCT=1, CT='',
-                 SimbNIBSType=0, TrajectoryType=0,
-                 GPU='CPU',
-                 Backend='Metal',
-                 defaultCTMap=ORIGINAL_BABELBRAIN_SELECTION['real CT']):
+    def __init__(self, parent=None,Trajectory='',T1W='',
+                    SimbNIBS='',CTType=0,CoregCT=1,CT='',
+                    SimbNIBSType=0,TrajectoryType=0,
+                    GPU='CPU',
+                    Backend='Metal',
+                    defaultCTMap=ORIGINAL_BABELBRAIN_SELECTION['real CT'],
+                    bTVUS_OPERATION=False):
         super().__init__(parent)
-        self.ui = Ui_Dialog()
+        self.ui = Ui_SelFilesDialog()
         self.ui.setupUi(self)
 
         self._PopulateTransducerComboBox()   # populate from transducer_list.yaml
@@ -168,8 +170,10 @@ class SelFiles(QDialog):
         # here too - same annotation as the main window. Empty for source runs
         # and stable releases. rstrip() because readlines()[0] keeps the file's
         # trailing newline, which would otherwise sit in the middle of the title.
-        self.setWindowTitle("BabelBrain V"+version.rstrip() + TitleSuffix() +
-                            " - Select input files ...")
+        self._bTVUS_OPERATION = bTVUS_OPERATION
+        self._version = version.rstrip()
+        self._ApplyWindowTitle()
+        self._BuildLanguagePicker()
         self.ui.SelTrajectorypushButton.clicked.connect(self.SelectTrajectory)
         self.ui.SelT1WpushButton.clicked.connect(self.SelectT1W)
         self.ui.SelCTpushButton.clicked.connect(self.SelectCT)
@@ -220,9 +224,9 @@ class SelFiles(QDialog):
 
         if len(self._GPUs) == 0 and not any(it['kind'] == 'remote' for it in self._computeItems):
             msgBox = QMessageBox()
-            msgBox.setText("No GPUs were detected on this machine.\n\nTo run simulations, "
+            msgBox.setText(TR("No GPUs were detected on this machine.\n\nTo run simulations, "
                            "add a remote BabelBrain server via the computing-engine "
-                           "dropdown ('Add / remove remote server…').")
+                           "dropdown ('Add / remove remote server…')."))
             msgBox.exec()
 
         df = SpeedofSoundWebbDataset()
@@ -235,6 +239,114 @@ class SelFiles(QDialog):
         # disable (but not hide) close button
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowCloseButtonHint)
 
+    def _ApplyWindowTitle(self):
+        """(Re)build the window title. Called again after a language change,
+        because the title is assembled here rather than by retranslateUi()."""
+        # This is the first screen users see, so a dev/test build has to say so
+        # here too - same annotation as the main window. Empty for source runs
+        # and stable releases.
+        if self._bTVUS_OPERATION:
+            root_title = 'BabelBrain-TVUS mode'
+        else:
+            root_title = 'BabelBrain'
+        self.setWindowTitle(root_title + " V" + self._version + TitleSuffix() +
+                            TR(" - Select input files ..."))
+
+    def _BuildLanguagePicker(self):
+        """Language selector, bottom-left of the dialog.
+
+        This screen is the right home for it: everything else in the app - the
+        main window, the transducer and thermal panels, Advanced Options, the
+        viewer - is constructed only after this dialog closes, so a change here
+        applies to the whole session with no restart. This dialog itself is
+        refreshed in place by retranslateUi().
+
+        Added programmatically (the .ui uses absolute geometry, so there is no
+        layout to fit into) to keep form.ui and its generated module untouched.
+        """
+        self.LanguageLabel = QLabel(TR("Language"), self)
+        self.LanguageLabel.setObjectName("LanguageLabel")
+        self.LanguageLabel.setGeometry(QRect(12, 396, 74, 22))
+
+        self.LanguagecomboBox = QComboBox(self)
+        self.LanguagecomboBox.setObjectName("LanguagecomboBox")
+        self.LanguagecomboBox.setGeometry(QRect(88, 392, 180, 30))
+        # The language code lives in the item DATA. The visible names are
+        # localized; the codes must never be, and nothing may look them up by
+        # display text.
+        self.LanguagecomboBox.addItem(TR("Follow system language"),
+                                      Localization.LANG_SYSTEM)
+        for code, name in Localization.available_languages():
+            self.LanguagecomboBox.addItem(name, code)
+        idx = self.LanguagecomboBox.findData(Localization.get_ui_language())
+        self.LanguagecomboBox.setCurrentIndex(idx if idx >= 0 else 1)
+        self.LanguagecomboBox.currentIndexChanged.connect(self.SelectLanguage)
+
+    def _SnapshotFormState(self):
+        """Everything the user has entered or chosen in this dialog.
+
+        retranslateUi() re-applies every property the .ui file declares, and in
+        this form that includes the *text* of the path fields - which is the
+        "..." placeholder. Left alone it would wipe the paths the user just
+        picked, so the values are saved across the call and put back.
+        """
+        state = {'text': {}, 'index': {}, 'checked': {}, 'value': {}}
+        for w in self.findChildren(QLineEdit):
+            state['text'][w.objectName()] = w.text()
+        for w in self.findChildren(QComboBox):
+            state['index'][w.objectName()] = w.currentIndex()
+        for w in self.findChildren(QCheckBox):
+            state['checked'][w.objectName()] = w.isChecked()
+        for w in self.findChildren(QAbstractSpinBox):
+            if hasattr(w, 'value'):
+                state['value'][w.objectName()] = w.value()
+        return state
+
+    def _RestoreFormState(self, state):
+        """Put back what _SnapshotFormState() captured.
+
+        Signals are blocked while restoring: the values are identical to what
+        the user had, so the handlers have nothing to react to, and firing
+        SelectCTType/SelectMultiPoint here would re-run their side effects.
+        """
+        groups = ((QLineEdit, 'text', 'setText'),
+                  (QComboBox, 'index', 'setCurrentIndex'),
+                  (QCheckBox, 'checked', 'setChecked'),
+                  (QAbstractSpinBox, 'value', 'setValue'))
+        for cls, key, setter in groups:
+            for w in self.findChildren(cls):
+                name = w.objectName()
+                if name not in state[key] or not hasattr(w, setter):
+                    continue
+                blocked = w.blockSignals(True)
+                getattr(w, setter)(state[key][name])
+                w.blockSignals(blocked)
+
+    @Slot()
+    def SelectLanguage(self):
+        """Switch language immediately and remember the choice.
+
+        Installing a translator does not rewrite widgets that already exist, so
+        this dialog is re-translated explicitly; every other window is built
+        later and picks up the new catalogue on its own.
+        """
+        code = self.LanguagecomboBox.currentData()
+        if not code:
+            return
+        Localization.set_ui_language(code)
+        Localization.install_translators(
+            QApplication.instance(),
+            Localization.resolve_language(code),
+            Localization.mode_for_config(self._bTVUS_OPERATION))
+
+        state = self._SnapshotFormState()
+        self.ui.retranslateUi(self)
+        self._RestoreFormState(state)
+
+        # Not part of the form, so retranslateUi() does not cover these.
+        self._ApplyWindowTitle()
+        self.LanguageLabel.setText(TR("Language"))
+        self.LanguagecomboBox.setItemText(0, TR("Follow system language"))
     def _PopulateTransducerComboBox(self):
         """Fill TransducerTypecomboBox from DEFAULT_TRANSDUCERS, storing each
         entry's dict as item data so callers can query it via currentData()."""
@@ -812,7 +924,7 @@ class SelFiles(QDialog):
            not os.path.isfile(self.ui.T1WlineEdit.text()) or\
            (self.ui.CTTypecomboBox.currentIndex() > 0 and not os.path.isfile(self.ui.CTlineEdit.text())):
             msgBox = QMessageBox()
-            msgBox.setText("Please indicate valid entries")
+            msgBox.setText(TR("Please indicate valid entries"))
             print(self.msgDetails)
             msgBox.setDetailedText(self.msgDetails)
             msgBox.exec()

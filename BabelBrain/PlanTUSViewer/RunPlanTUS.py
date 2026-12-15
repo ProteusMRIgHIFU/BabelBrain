@@ -15,6 +15,7 @@ import yaml
 from PySide6.QtCore import QObject, QTimer
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QMessageBox,
                                QVBoxLayout)
+from Localization import TR
 from scipy.signal import find_peaks
 
 from ClockDialog import ClockDialog
@@ -488,7 +489,7 @@ class RUN_PLAN_TUS(QObject):
                             # UUID of the target it replaces
                             self.MainApp.NotifyBrainsightTrajectoryReplaced(self.IDIndex,TT)
                         self.MainApp.UpdateWindowTitle()
-                        QMessageBox.information(self.OptionsDlg,'', "Be sure of running Step 1 to update simulation state")
+                        QMessageBox.information(self.OptionsDlg,'', TR("Be sure of running Step 1 to update simulation state"))
                                             
                                             
                 else:
@@ -497,8 +498,8 @@ class RUN_PLAN_TUS(QObject):
                     print("*"*40)
                     msg = QMessageBox(self.OptionsDlg)
                     msg.setIcon(QMessageBox.Icon.Critical)
-                    msg.setWindowTitle("Incomplete execution in PlanTUS.")
-                    msg.setText("We couldn't find any PlanTUS generated trajectory.")
+                    msg.setWindowTitle(TR("Incomplete execution in PlanTUS."))
+                    msg.setText(TR("We couldn't find any PlanTUS generated trajectory."))
                     msg.setInformativeText("Check console terminal output in main Window for details")
                     msg.setStandardButtons(QMessageBox.StandardButton.Ok)
                     msg.exec()
@@ -508,8 +509,8 @@ class RUN_PLAN_TUS(QObject):
                 print("*"*40)
                 msg = QMessageBox(self.OptionsDlg)
                 msg.setIcon(QMessageBox.Icon.Critical)
-                msg.setWindowTitle("Error in PlanTUS.")
-                msg.setText("An error occurred during execution of PlanTUS.")
+                msg.setWindowTitle(TR("Error in PlanTUS."))
+                msg.setText(TR("An error occurred during execution of PlanTUS."))
                 msg.setInformativeText("Check console terminal output in main Window for detailed error")
                 msg.setStandardButtons(QMessageBox.StandardButton.Ok)
                 msg.exec()
@@ -517,7 +518,7 @@ class RUN_PLAN_TUS(QObject):
 
     def showFinalResults(self,TxResultSurface):
         DlgResults=QDialog(self.OptionsDlg)
-        DlgResults.setWindowTitle("Trajectory Results")
+        DlgResults.setWindowTitle(TR("Trajectory Results"))
 
         layout = QVBoxLayout()
         DlgResults.setLayout(layout)
@@ -531,7 +532,7 @@ class RUN_PLAN_TUS(QObject):
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         ok_button = buttons.button(QDialogButtonBox.Ok)
-        ok_button.setText("Confirm trajectory")
+        ok_button.setText(TR("Confirm trajectory"))
         ok_button.setStyleSheet("""
                     QPushButton {
                         font-weight: bold; 
@@ -546,7 +547,7 @@ class RUN_PLAN_TUS(QObject):
 
     def showTUSPlanViewer(self):
         DlgResults=QDialog(self.OptionsDlg)
-        DlgResults.setWindowTitle("PlanTUS Results")
+        DlgResults.setWindowTitle(TR("PlanTUS Results"))
 
         layout = QVBoxLayout()
         DlgResults.setLayout(layout)

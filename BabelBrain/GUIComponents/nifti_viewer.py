@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from PySide6.QtCore import Qt, Signal
+from Localization import TR
 from PySide6.QtGui import QColor, QPalette, QDoubleValidator
 from PySide6.QtWidgets import (
     QApplication, QWidget, QHBoxLayout, QVBoxLayout, QLabel, QSlider,
@@ -143,19 +144,38 @@ def _make_lut(
     cutoff: float | None = None,
 ) -> vtk.vtkLookupTable:
     """
-    Build a vtkLookupTable for the given colour map.
-    If cutoff is not None, values below the cutoff are made fully transparent
-    (alpha=0) AND the colour map is rescaled so the remaining range
-    [cutoff, hi] spans the full gradient (cutoff -> first colour, hi -> last
-    colour) instead of only its upper portion.
+    Build a vtkLookupTable for the given colour map over the display range
+    [lo, hi] = [level - window/2, level + window/2].  The table range is set
+    here, so the image property must use UseLookupTableScalarRangeOn() —
+    otherwise VTK re-stretches the table over the window and the cutoff
+    drifts away from its data value.
+
+    If cutoff is not None, values below the cutoff (in data units, whatever
+    the window) are made fully transparent AND the colour map is rescaled so
+    [max(cutoff, lo), hi] spans the full gradient (first colour -> last
+    colour), matching the ColourBar.
     """
 
     if name == 'tissue_label':
         return _build_tissue_lut()
 
     N = 1024   # enough entries for smooth gradients and a sharp cutoff edge
+    # With a cutoff the table must also cover the cutoff itself (it may sit
+    # outside the window) plus at least one transparent entry below it, which
+    # is what out-of-range values clamp to.  Entries are aligned so the cutoff
+    # falls exactly on an entry boundary: entry i covers [a + i*d, a + (i+1)*d).
+    use_cut = cutoff is not None and hi > lo
+    if use_cut:
+        a0, b0 = min(cutoff, lo), max(cutoff, hi)
+        d      = (b0 - a0) / (N - 2)
+        k      = int(np.ceil((cutoff - a0) / d)) + 1   # entries below cutoff (>= 1)
+        a      = cutoff - k * d
+        b      = a + N * d
+    else:
+        a, b = lo, hi
+
     lut = vtk.vtkLookupTable()
-    lut.SetRange(lo, hi)
+    lut.SetRange(a, b)
     lut.SetNumberOfTableValues(N)
 
     if name == "jet":
@@ -211,27 +231,22 @@ def _make_lut(
             lut.SetValueRange(0, 1)
         lut.Build()
 
-    # Apply cutoff.  Values below the cutoff are made fully transparent AND the
-    # colour map is rescaled so the remaining range [cutoff, hi] spans the full
-    # gradient (cutoff -> first colour, hi -> last colour) instead of only its
-    # upper portion.  This keeps the visible overlay consistent with the
-    # colourbar and removes the blank band that used to sit below the cutoff.
-    if cutoff is not None and hi > lo:
-        span  = hi - lo
-        t_cut = min(max((cutoff - lo) / span, 0.0), 1.0)
-        # Snapshot the freshly built gradient before overwriting any entries.
-        src   = [lut.GetTableValue(i) for i in range(N)]
-        denom = 1.0 - t_cut
-        for i in range(N):
-            t = i / (N - 1)
-            if t < t_cut or denom <= 0.0:
-                r, g, b, _ = src[i]
-                lut.SetTableValue(i, r, g, b, 0.0)   # below cutoff -> transparent
-            else:
-                s  = (t - t_cut) / denom             # rescale [cutoff, hi] -> [0, 1]
-                si = int(round(s * (N - 1)))
-                r, g, b, _ = src[si]
-                lut.SetTableValue(i, r, g, b, 1.0)
+    # Apply cutoff: remap the freshly built gradient so [max(cutoff, lo), hi]
+    # spans it fully, and make every entry below the cutoff transparent.
+    if use_cut:
+        src    = numpy_support.vtk_to_numpy(lut.GetTable()).copy()   # (N, 4) uint8
+        edges  = a + np.arange(N) * d                 # lower bound of each entry
+        bar_lo = min(max(cutoff, lo), hi)
+        if hi > bar_lo:
+            t = np.clip((edges - bar_lo) / (hi - bar_lo), 0.0, 1.0)
+        else:                                         # cutoff above window
+            t = np.ones(N)
+        table = src[np.rint(t * (N - 1)).astype(int)]
+        table[:, 3] = np.where(edges >= cutoff - 1e-6 * d, 255, 0)
+        # SetTable (unlike writing into GetTable()) marks the table as
+        # user-inserted, so a later Build() won't regenerate it.
+        lut.SetTable(numpy_support.numpy_to_vtk(
+            table, deep=True, array_type=vtk.VTK_UNSIGNED_CHAR))
 
     return lut
 
@@ -430,7 +445,154 @@ def _set_line(actor, p1, p2):
     pts.Modified(); poly.Modified()
 
 
-def _make_wl_style(on_wl_drag, on_wl_end, on_scroll) -> vtk.vtkInteractorStyle:
+# ── ROI (rectangular region of interest) helpers ───────────────────────────
+
+# Dash patterns, given as alternating on/off run lengths in multiples of the
+# dash unit (see _dashed_rect_segments).  The first entry is always an "on" run.
+ROI_STYLES: dict[str, tuple[float, ...]] = {
+    "solid":   (1.0,),
+    "dashed":  (1.0, 0.6),
+    "dotted":  (0.22, 0.55),
+    "dashdot": (1.0, 0.5, 0.22, 0.5),
+}
+
+
+def _parse_color(c) -> tuple[float, float, float]:
+    """
+    Accept "#rrggbb", any Qt colour name ("yellow", "magenta"), or an (r, g, b)
+    triple in either 0-1 or 0-255 range.  Returns an (r, g, b) triple in 0-1.
+    """
+    if isinstance(c, (tuple, list, np.ndarray)):
+        rgb = [float(v) for v in list(c)[:3]]
+        if max(rgb) > 1.0:
+            rgb = [v / 255.0 for v in rgb]
+        return (rgb[0], rgb[1], rgb[2])
+    col = QColor(str(c))
+    if not col.isValid():
+        raise ValueError(f"Unrecognised colour: {c!r}")
+    return (col.redF(), col.greenF(), col.blueF())
+
+
+def _rect_corners(centre: np.ndarray, right: np.ndarray, up: np.ndarray,
+                  width: float, height: float) -> list[np.ndarray]:
+    """Four corners of the rectangle, counter-clockwise in the (right, up) plane."""
+    c = np.asarray(centre, dtype=float)
+    r = np.asarray(right,  dtype=float) * (width  / 2.)
+    u = np.asarray(up,     dtype=float) * (height / 2.)
+    return [c - r - u, c + r - u, c + r + u, c - r + u]
+
+
+def _dashed_rect_segments(centre: np.ndarray, right: np.ndarray, up: np.ndarray,
+                          width: float, height: float,
+                          pattern: tuple[float, ...] = (1.0, 0.6),
+                          dash_length: float | None = None,
+                          ) -> list[tuple[np.ndarray, np.ndarray]]:
+    """
+    Trace a rectangle outline as a list of (p1, p2) world-space line segments.
+
+    The rectangle is centred on `centre` and spans `width` along `right` and
+    `height` along `up` (both expected to be unit vectors).
+
+    `pattern` holds alternating on/off run lengths in multiples of
+    `dash_length` (world units, i.e. mm).  A single-entry pattern yields a
+    solid outline.  `dash_length=None` picks a size proportional to the ROI.
+    The period is then stretched so a whole number of them fits the perimeter,
+    which makes the pattern close seamlessly at the starting corner.
+
+    Dashes are generated as geometry rather than with vtkProperty's line
+    stipple, which the OpenGL2 backend silently ignores.
+    """
+    corners = _rect_corners(centre, right, up, width, height)
+    path    = corners + [corners[0]]          # closed loop
+    edges   = []
+    perim   = 0.
+    for a, b in zip(path[:-1], path[1:]):
+        L = float(np.linalg.norm(b - a))
+        edges.append((a, b, L))
+        perim += L
+    if perim <= 0.:
+        return []
+
+    pattern = tuple(float(v) for v in pattern if float(v) > 0.) or (1.0,)
+    if len(pattern) == 1:                     # solid outline — no cutting needed
+        return [(a, b) for a, b, _ in edges]
+
+    if dash_length is None or dash_length <= 0.:
+        dash_length = (width + height) / 2. / 12.
+    period = max(dash_length, 1e-6) * sum(pattern)
+    nper   = max(1, int(round(perim / period)))
+    period = perim / nper
+    runs   = [v * period / sum(pattern) for v in pattern]
+
+    # "on" intervals, expressed as arc-length spans along the closed path
+    spans: list[tuple[float, float]] = []
+    s = 0.
+    while s < perim - 1e-9:
+        for k, run in enumerate(runs):
+            if k % 2 == 0:
+                spans.append((s, min(s + run, perim)))
+            s += run
+            if s >= perim:
+                break
+
+    # Cut every span out of the polyline
+    segs: list[tuple[np.ndarray, np.ndarray]] = []
+    for s0, s1 in spans:
+        if s1 - s0 <= 1e-9:
+            continue
+        base = 0.
+        for a, b, L in edges:
+            if L <= 0.:
+                continue
+            lo, hi = max(s0, base), min(s1, base + L)
+            if hi > lo:
+                d = (b - a) / L
+                segs.append((a + d * (lo - base), a + d * (hi - base)))
+            base += L
+    return segs
+
+
+def _make_segments_actor(color, line_width: float) -> vtk.vtkActor:
+    """An actor holding an (initially empty) set of independent line segments."""
+    poly = vtk.vtkPolyData()
+    poly.SetPoints(vtk.vtkPoints())
+    poly.SetLines(vtk.vtkCellArray())
+    m = vtk.vtkPolyDataMapper(); m.SetInputData(poly)
+    a = vtk.vtkActor(); a.SetMapper(m)
+    a.GetProperty().SetColor(*_parse_color(color))
+    a.GetProperty().SetLineWidth(float(line_width))
+    a.GetProperty().SetLighting(False)
+    a.VisibilityOff()
+    return a
+
+
+def _set_segments(actor: vtk.vtkActor,
+                  segs: list[tuple[np.ndarray, np.ndarray]]) -> None:
+    poly  = actor.GetMapper().GetInput()
+    pts   = vtk.vtkPoints()
+    cells = vtk.vtkCellArray()
+    for p1, p2 in segs:
+        i = pts.InsertNextPoint(float(p1[0]), float(p1[1]), float(p1[2]))
+        j = pts.InsertNextPoint(float(p2[0]), float(p2[1]), float(p2[2]))
+        cells.InsertNextCell(2); cells.InsertCellPoint(i); cells.InsertCellPoint(j)
+    poly.SetPoints(pts); poly.SetLines(cells); poly.Modified()
+
+
+# ── ROISpec ────────────────────────────────────────────────────────────────
+@dataclass
+class ROISpec:
+    """One rectangular ROI, defined by its RAS centre and in-plane extents."""
+    ras:         np.ndarray
+    width:       float
+    height:      float
+    color:       object = "#ffff00"
+    style:       str    = "dashed"
+    line_width:  float  = 1.5
+    dash_length: float | None = None
+    visible:     bool   = True
+
+
+def _make_wl_style(on_wl_drag, on_wl_end, on_scroll, on_zoom) -> vtk.vtkInteractorStyle:
     """
     Custom interactor style for medical image viewing.
 
@@ -445,6 +607,10 @@ def _make_wl_style(on_wl_drag, on_wl_end, on_scroll) -> vtk.vtkInteractorStyle:
     Middle button drag        : zoom
     Mouse wheel               : scroll slices — on_scroll(±1)
     Ctrl + mouse wheel        : zoom ±10 %
+
+    Zoom is not applied here: it is forwarded as on_zoom(factor), with
+    factor > 1 zooming in, so the owner (SliceViewport.zoom) keeps track
+    of the zoom level and scripts can drive the exact same code path.
     """
     style = vtk.vtkInteractorStyleUser()
 
@@ -472,13 +638,10 @@ def _make_wl_style(on_wl_drag, on_wl_end, on_scroll) -> vtk.vtkInteractorStyle:
         cam.SetPosition( *(pos + delta).tolist())
         rw.Render()
 
-    def _zoom(obj, factor):
-        iren = obj.GetInteractor()
-        rw   = iren.GetRenderWindow()
-        ren  = rw.GetRenderers().GetFirstRenderer()
-        cam  = ren.GetActiveCamera()
-        cam.SetParallelScale(max(0.1, cam.GetParallelScale() * factor))
-        rw.Render()
+    def _zoom(obj, scale_factor):
+        # scale_factor multiplies the camera parallel scale (> 1 = zoom out);
+        # on_zoom expects a magnification factor (> 1 = zoom in).
+        on_zoom(1.0 / max(scale_factor, 1e-3))
 
     def _on_lmb_press(obj, event):
         _s["lmb"] = True; _s["lx"], _s["ly"] = _pos(obj)
@@ -541,6 +704,51 @@ def _make_wl_style(on_wl_drag, on_wl_end, on_scroll) -> vtk.vtkInteractorStyle:
     return style
 
 
+# ── Offscreen stand-in for QVTKRenderWindowInteractor ─────────────────────
+
+def _qt_is_offscreen() -> bool:
+    """True when Qt runs without a display (--headless sets QT_QPA_PLATFORM=offscreen)."""
+    app = QApplication.instance()
+    return app is not None and app.platformName() in ('offscreen', 'minimal')
+
+
+class _OffscreenVTKWidget(QWidget):
+    """
+    Drop-in replacement for QVTKRenderWindowInteractor under Qt's offscreen
+    platform. QVTKRenderWindowInteractor binds VTK to the widget's native window
+    handle, which the offscreen platform does not provide (it segfaults on macOS).
+    Here VTK renders into its own offscreen render window instead, sized to follow
+    this placeholder widget, so the pipeline, camera and grab_screenshot() keep
+    working without a display. There is no mouse interaction, which is fine as
+    nobody can see the window anyway.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._rw = vtk.vtkRenderWindow()
+        self._rw.SetOffScreenRendering(1)
+        self._rw.SetSize(300, 300)
+        # Interactor attached (never started) so GetInteractor()/SetInteractorStyle work
+        self._iren = vtk.vtkRenderWindowInteractor()
+        self._iren.SetRenderWindow(self._rw)
+
+    def GetRenderWindow(self):
+        return self._rw
+
+    def Initialize(self):
+        pass
+
+    def Start(self):
+        pass
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        # physical pixels, as QVTKRenderWindowInteractor does (offscreen DPR is 1
+        # unless QT_SCALE_FACTOR is set, e.g. QT_SCALE_FACTOR=2 for Retina-like captures)
+        dpr = self.devicePixelRatioF()
+        self._rw.SetSize(max(1, round(self.width() * dpr)), max(1, round(self.height() * dpr)))
+
+
 # ── SliceViewport ──────────────────────────────────────────────────────────
 
 class SliceViewport(QFrame):
@@ -561,6 +769,11 @@ class SliceViewport(QFrame):
         self._current_slice = 0
         # Per-volume actor/property pairs
         self._layers: list[tuple[vtk.vtkImageSlice, vtk.vtkImageProperty]] = []
+        # Scripted ROI overlays:  roi_id -> (ROISpec, vtkActor)
+        self._rois: dict[int, tuple[ROISpec, vtk.vtkActor]] = {}
+        self._roi_next_id = 0
+        # Magnification relative to the fit-to-viewport view (1.0 = fit)
+        self._zoom = 1.0
         self._build_ui()
         self._build_pipeline()
 
@@ -581,7 +794,10 @@ class SliceViewport(QFrame):
         hl.addWidget(self._lbl_title); hl.addStretch(); hl.addWidget(self._lbl_slice)
         lay.addWidget(hdr)
 
-        self.vtk_widget = QVTKRenderWindowInteractor(self)
+        if _qt_is_offscreen():
+            self.vtk_widget = _OffscreenVTKWidget(self)
+        else:
+            self.vtk_widget = QVTKRenderWindowInteractor(self)
         self.vtk_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         lay.addWidget(self.vtk_widget)
 
@@ -640,6 +856,7 @@ class SliceViewport(QFrame):
             on_wl_drag=lambda dw, dl: self._wl_drag_cb(dw, dl),
             on_wl_end=lambda: self._wl_end_cb(),
             on_scroll=_on_scroll,
+            on_zoom=self.zoom,
         )
         rw.GetInteractor().SetInteractorStyle(style)
 
@@ -647,6 +864,58 @@ class SliceViewport(QFrame):
         """Called by NiftiViewer to route WL drag to the selected volume."""
         self._wl_drag_cb = on_drag
         self._wl_end_cb  = on_end
+
+    # ── Zoom ──────────────────────────────────────────────────────────────
+
+    def zoom(self, factor: float) -> None:
+        """Zoom by a relative factor (> 1 zooms in, < 1 zooms out)."""
+        self.set_zoom(self._zoom * factor)
+
+    def set_zoom(self, level: float) -> None:
+        """
+        Set the absolute magnification relative to the fit-to-viewport view
+        (1.0 = whole plane visible, 2.0 = twice as large).  Zoom is centred
+        on the current camera focal point, so any pan is preserved.
+        """
+        if level <= 0:
+            raise ValueError(f"zoom level must be positive: {level}")
+        self._zoom = float(level)
+        self._apply_zoom()
+        self.vtk_widget.GetRenderWindow().Render()
+
+    def get_zoom(self) -> float:
+        """Current magnification relative to the fit-to-viewport view."""
+        return self._zoom
+
+    def center_on(self, ras) -> None:
+        """
+        Pan so the RAS point sits at the centre of this viewport.
+
+        Like the ROIs, only the in-plane components matter: the point is
+        projected onto the slice currently displayed, and the slice itself
+        does not change (use NiftiViewer.navigate_to_ras for that).  The pan
+        is kept when scrolling slices, zooming or resizing, and undone by
+        reset_camera().
+        """
+        if self._pg is None:
+            return
+        ras    = np.asarray(ras, dtype=float).ravel()[:3]
+        normal = self._pg.normal / np.linalg.norm(self._pg.normal)
+        cam    = self.renderer.GetActiveCamera()
+        fp     = np.array(cam.GetFocalPoint())
+        new_fp = ras + normal * float(np.dot(fp - ras, normal))
+        delta  = new_fp - fp
+        cam.SetFocalPoint(*new_fp.tolist())
+        cam.SetPosition(*(np.array(cam.GetPosition()) + delta).tolist())
+        self.vtk_widget.GetRenderWindow().Render()
+
+    def _apply_zoom(self) -> None:
+        if self._pg is None:
+            return
+        fit = self._fit_parallel_scale()
+        ps  = max(0.1, fit / self._zoom)
+        self._zoom = fit / ps        # keep in sync with the clamp
+        self.renderer.GetActiveCamera().SetParallelScale(ps)
 
     # ── Orientation labels ─────────────────────────────────────────────────
 
@@ -715,6 +984,7 @@ class SliceViewport(QFrame):
         self._current_slice = mid
         self._lbl_slice.setText(f"{mid+1} / {self._pg.n}")
         self._init_camera(mid)
+        self._update_rois()
         self.vtk_widget.GetRenderWindow().Render()
 
     def _make_slice_actor(self) -> tuple[vtk.vtkImageSlice, vtk.vtkImageProperty]:
@@ -765,6 +1035,7 @@ class SliceViewport(QFrame):
         self._lbl_slice.setText(f"{mid+1} / {pg.n}")
 
         self._init_camera(mid)
+        self._update_rois()
         self.vtk_widget.Initialize()
         self.vtk_widget.Start()
 
@@ -798,13 +1069,12 @@ class SliceViewport(QFrame):
         actor.SetVisibility(rec.visible)
         self.vtk_widget.GetRenderWindow().Render()
 
-    def set_wl(self, layer_idx: int, window: float, level: float) -> None:
+    def set_wl(self, layer_idx: int, rec: VolumeRecord) -> None:
         """Fast path: update only window/level for a layer (called during drag)."""
         if layer_idx >= len(self._layers):
             return
         _, prop = self._layers[layer_idx]
-        prop.SetColorWindow(window)
-        prop.SetColorLevel(level)
+        self._apply_wl(prop, rec)
         self.vtk_widget.GetRenderWindow().Render()
 
     def set_slice(self, index: int) -> None:
@@ -841,17 +1111,196 @@ class SliceViewport(QFrame):
         self.vtk_widget.GetRenderWindow().Render()
         
 
+    # ── Rectangular ROIs (scripting API, not exposed in the GUI) ──────────
+
+    def add_roi(self, ras, width: float, height: float,
+                color="#ffff00", style: str = "dashed",
+                line_width: float = 1.5, dash_length: float | None = None,
+                visible: bool = True) -> int:
+        """
+        Draw a rectangular ROI in this viewport and return its id.
+
+        Intended for scripted use (``BabelBrain.py --exec ...``); the GUI never
+        calls it.
+
+        Parameters
+        ----------
+        ras : (3,) array-like
+            Centre of the ROI in RAS world coordinates.  Only the two in-plane
+            components matter: the point is projected onto the slice plane
+            currently displayed, so the ROI stays visible whatever slice is
+            shown and in whichever orientation (``medical`` or ``affine``) this
+            viewport happens to be rendering.
+        width, height : float
+            Extents in mm along this viewport's horizontal (``PlaneGeometry.right``)
+            and vertical (``PlaneGeometry.up``) screen axes.  In medical mode
+            those are: axial — width along RAS-X, height along RAS-Y; coronal —
+            X / Z; sagittal — Y / Z.  In affine mode they follow the base
+            volume's voxel axes.
+        color : str | tuple
+            "#rrggbb", a Qt colour name ("yellow"), or an (r, g, b) triple in
+            0-1 or 0-255 range.  Default bright yellow.
+        style : {"dashed", "solid", "dotted", "dashdot"}
+            Outline style; default "dashed".
+        line_width : float
+            Outline width in pixels.
+        dash_length : float, optional
+            Dash unit in mm.  ``None`` scales it to the ROI size.  Ignored when
+            ``style="solid"``.
+        visible : bool
+            Draw it straight away (default) or keep it hidden until
+            ``update_roi(roi_id, visible=True)``.
+        """
+        style = str(style).lower()
+        if style not in ROI_STYLES:
+            raise ValueError(
+                f"Unknown ROI style {style!r}; expected one of {sorted(ROI_STYLES)}")
+        spec = ROISpec(
+            ras         = np.asarray(ras, dtype=float).ravel()[:3].copy(),
+            width       = float(width),
+            height      = float(height),
+            color       = color,
+            style       = style,
+            line_width  = float(line_width),
+            dash_length = None if dash_length is None else float(dash_length),
+            visible     = bool(visible),
+        )
+        actor  = _make_segments_actor(spec.color, spec.line_width)
+        self.renderer.AddActor(actor)
+        roi_id = self._roi_next_id
+        self._roi_next_id += 1
+        self._rois[roi_id] = (spec, actor)
+        self._rebuild_roi(roi_id)
+        self.vtk_widget.GetRenderWindow().Render()
+        return roi_id
+
+    def update_roi(self, roi_id: int, **kwargs) -> None:
+        """
+        Change any of the parameters of an existing ROI.
+
+        Accepts the same keywords as :meth:`add_roi` (``ras``, ``width``,
+        ``height``, ``color``, ``style``, ``line_width``, ``dash_length``,
+        ``visible``).  Unknown keywords raise TypeError.
+        """
+        if roi_id not in self._rois:
+            return
+        spec, actor = self._rois[roi_id]
+        for key, val in kwargs.items():
+            if not hasattr(spec, key):
+                raise TypeError(f"update_roi() got an unexpected keyword {key!r}")
+            if key == "ras":
+                val = np.asarray(val, dtype=float).ravel()[:3].copy()
+            elif key == "style":
+                val = str(val).lower()
+                if val not in ROI_STYLES:
+                    raise ValueError(
+                        f"Unknown ROI style {val!r}; expected one of {sorted(ROI_STYLES)}")
+            elif key in ("width", "height", "line_width"):
+                val = float(val)
+            elif key == "dash_length":
+                val = None if val is None else float(val)
+            elif key == "visible":
+                val = bool(val)
+            setattr(spec, key, val)
+        if "color" in kwargs:
+            actor.GetProperty().SetColor(*_parse_color(spec.color))
+        if "line_width" in kwargs:
+            actor.GetProperty().SetLineWidth(spec.line_width)
+        self._rebuild_roi(roi_id)
+        self.vtk_widget.GetRenderWindow().Render()
+
+    def remove_roi(self, roi_id: int) -> None:
+        """Delete one ROI.  Unknown ids are ignored."""
+        entry = self._rois.pop(roi_id, None)
+        if entry is None:
+            return
+        self.renderer.RemoveActor(entry[1])
+        self.vtk_widget.GetRenderWindow().Render()
+
+    def clear_rois(self) -> None:
+        """Delete every ROI in this viewport."""
+        if not self._rois:
+            return
+        for _, actor in self._rois.values():
+            self.renderer.RemoveActor(actor)
+        self._rois.clear()
+        self.vtk_widget.GetRenderWindow().Render()
+
+    def roi_ids(self) -> list[int]:
+        """Ids of the ROIs currently held by this viewport, in creation order."""
+        return sorted(self._rois)
+
     # ── Internals ─────────────────────────────────────────────────────────
+
+    def _raise_annotations(self) -> None:
+        """
+        Re-add the crosshair and ROI actors so they sit above the image slices.
+
+        vtkRenderer draws in insertion order, so any actor added after them
+        (a new overlay, a reconfigured base volume) has to be followed by this.
+        """
+        for actor in [self._cross_h, self._cross_v] + \
+                     [a for _, a in self._rois.values()]:
+            self.renderer.RemoveActor(actor)
+            self.renderer.AddActor(actor)
+
+    def _rebuild_roi(self, roi_id: int) -> None:
+        """Recompute one ROI's outline for the slice currently displayed."""
+        entry = self._rois.get(roi_id)
+        if entry is None:
+            return
+        spec, actor = entry
+        if self._pg is None or not spec.visible:
+            actor.VisibilityOff()
+            return
+        pg     = self._pg
+        normal = pg.normal / np.linalg.norm(pg.normal)
+        right  = pg.right  / np.linalg.norm(pg.right)
+        up     = pg.up     / np.linalg.norm(pg.up)
+        focal  = self._focal_for(self._current_slice)
+        # Project the RAS centre onto the displayed plane, then nudge a quarter
+        # slice toward the camera so the outline is never swallowed by the
+        # (otherwise coplanar) image slice.  Parallel projection means the nudge
+        # does not shift the ROI on screen.
+        side   = -1. if pg.flip_lr else 1.
+        centre = (spec.ras
+                  + normal * float(np.dot(focal - spec.ras, normal))
+                  + normal * side * 0.25 * pg.step)
+        _set_segments(actor, _dashed_rect_segments(
+            centre, right, up, spec.width, spec.height,
+            ROI_STYLES[spec.style], spec.dash_length))
+        actor.VisibilityOn()
+
+    def _update_rois(self) -> None:
+        """Re-project every ROI (after a slice move or a geometry change)."""
+        for roi_id in list(self._rois):
+            self._rebuild_roi(roi_id)
 
     def _apply_volume_property(self, prop: vtk.vtkImageProperty, rec: VolumeRecord):
         prop.SetOpacity(rec.opacity if rec.visible else 0.0)
+        self._apply_wl(prop, rec)
+
+    def _apply_wl(self, prop: vtk.vtkImageProperty, rec: VolumeRecord) -> None:
+        """
+        Push window/level (and cutoff) to a layer.  For colour maps the LUT is
+        rebuilt over the display range, because the cutoff has to stay at a
+        fixed data value while the window moves.
+        """
         prop.SetColorWindow(rec.wl_window)
         prop.SetColorLevel(rec.wl_level)
-        lut = _make_lut(CMAPS.get(rec.cmap), rec.lo, rec.hi, rec.cutoff)
+        name = CMAPS.get(rec.cmap)
+        if name == 'tissue_label':
+            prop.SetLookupTable(_build_tissue_lut())
+            # Table range follows window/level, as before
+            prop.UseLookupTableScalarRangeOff()
+            return
+        half = rec.wl_window / 2.0
+        lut = _make_lut(name, rec.wl_level - half, rec.wl_level + half, rec.cutoff)
         lut.SetAlphaRange(1.0, 1.0)   # per-entry alpha from SetTableValue is honoured
         prop.SetLookupTable(lut)
-        # UseLookupTableScalarRange keeps window/level separate from LUT range
-        prop.UseLookupTableScalarRangeOff()
+        # The LUT carries its own range (display range + cutoff); VTK must not
+        # override it with the window/level.
+        prop.UseLookupTableScalarRangeOn()
 
     def _focal_for(self, index: int) -> np.ndarray:
         mid = (self._pg.n - 1) / 2.  # centre is slice (n-1)/2; n//2 is half a voxel off for even n
@@ -866,6 +1315,7 @@ class SliceViewport(QFrame):
         cam.SetFocalPoint(*focal.tolist())
         cam.SetPosition(*(focal + self._pg.normal * DIST * side).tolist())
         cam.SetViewUp(*self._pg.up.tolist())
+        self._zoom = 1.0
         cam.SetParallelScale(self._fit_parallel_scale())
         cam.SetClippingRange(1., DIST * 2.)
 
@@ -898,11 +1348,10 @@ class SliceViewport(QFrame):
         return max(ps_v, ps_h)
 
     def resizeEvent(self, event) -> None:     # type: ignore[override]
-        """Refit the parallel scale whenever the viewport is resized."""
+        """Refit the parallel scale on resize, keeping the current zoom level."""
         super().resizeEvent(event)
         if self._pg is not None:
-            ps = self._fit_parallel_scale()
-            self.renderer.GetActiveCamera().SetParallelScale(ps)
+            self._apply_zoom()
             self.vtk_widget.GetRenderWindow().Render()
 
     def _move_to_slice(self, index: int) -> None:
@@ -928,6 +1377,7 @@ class SliceViewport(QFrame):
         cam.SetPosition(*(np.array(cam.GetPosition()) + delta).tolist())
         self._current_slice = index
         self._lbl_slice.setText(f"{index+1} / {self._pg.n}")
+        self._update_rois()
         self.vtk_widget.GetRenderWindow().Render()
 
     def _on_slider(self, value: int) -> None:
@@ -1259,7 +1709,7 @@ class LayerRow(QWidget):
 
         # WL target button — clicking makes this the active WL volume
         self._wl_btn = QToolButton()
-        self._wl_btn.setText("W/L")
+        self._wl_btn.setText(TR("W/L"))
         self._wl_btn.setFixedSize(30, 22)
         self._wl_btn.clicked.connect(lambda: self.wl_select.emit(self._vol_idx))
         hrow.addWidget(self._wl_btn)
@@ -1280,7 +1730,7 @@ class LayerRow(QWidget):
 
 
         self._cutoff_edit = QLineEdit()
-        self._cutoff_edit.setPlaceholderText("cutoff")
+        self._cutoff_edit.setPlaceholderText(TR("cutoff"))
         self._cutoff_edit.setFixedWidth(56)
         self._cutoff_edit.setFixedHeight(22)
         self._cutoff_edit.setValidator(QDoubleValidator())
@@ -1293,7 +1743,7 @@ class LayerRow(QWidget):
             QLineEdit:focus {{ border-color:{color}; }}
         """)
         self._cutoff_edit.setToolTip(
-            "Mask values below this threshold (leave empty to disable)")
+            TR("Mask values below this threshold (leave empty to disable)"))
 
         self._cutoff_edit.editingFinished.connect(self._on_cutoff_changed)
         hrow.addWidget(self._cutoff_edit)
@@ -1340,15 +1790,15 @@ class LayerRow(QWidget):
         l_cap = QLabel("L"); l_cap.setStyleSheet(f"color:{TEXT_DIM}; font-size:10px;")
         self._w_edit = _wl_edit(rec.wl_window)
         self._l_edit = _wl_edit(rec.wl_level)
-        self._w_edit.setToolTip("Window width (contrast). Press Enter to apply.")
-        self._l_edit.setToolTip("Window level (brightness centre). Press Enter to apply.")
+        self._w_edit.setToolTip(TR("Window width (contrast). Press Enter to apply."))
+        self._l_edit.setToolTip(TR("Window level (brightness centre). Press Enter to apply."))
         self._w_edit.editingFinished.connect(self._on_wl_edited)
         self._l_edit.editingFinished.connect(self._on_wl_edited)
 
         self._wl_reset_btn = QToolButton()
         self._wl_reset_btn.setText("↺")
         self._wl_reset_btn.setFixedSize(20, 20)
-        self._wl_reset_btn.setToolTip("Reset this layer's window/level to default")
+        self._wl_reset_btn.setToolTip(TR("Reset this layer's window/level to default"))
         self._wl_reset_btn.setStyleSheet(f"""
             QToolButton {{ border:1px solid #444455; background:transparent;
                            color:{TEXT_DIM}; border-radius:3px; font-size:12px; }}
@@ -1379,7 +1829,7 @@ class LayerRow(QWidget):
         # ── Opacity row (overlays only) ────────────────────────────────
         # if not self._is_base:
         orow = QHBoxLayout(); orow.setSpacing(6)
-        olk = QLabel("Opacity")
+        olk = QLabel(TR("Opacity"))
         olk.setStyleSheet(f"color:{TEXT_DIM}; font-size:10px;")
         orow.addWidget(olk)
 
@@ -1408,7 +1858,7 @@ class LayerRow(QWidget):
 
         # ── Colourmap row ──────────────────────────────────────────────
         crow = QHBoxLayout(); crow.setSpacing(6)
-        clbl = QLabel("Colourmap")
+        clbl = QLabel(TR("Colourmap"))
         clbl.setStyleSheet(f"color:{TEXT_DIM}; font-size:10px;")
         crow.addWidget(clbl)
 
@@ -1479,7 +1929,7 @@ class LayerPanel(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        hdr = QLabel("  LAYERS")
+        hdr = QLabel(TR("  LAYERS"))
         hdr.setFixedHeight(32)
         hdr.setStyleSheet(
             f"background:{BG_PANEL}; color:{TEXT_DIM}; font-size:10px; "
@@ -1719,6 +2169,114 @@ class NiftiViewer(QWidget):
         if visible:
             self._update_crosshairs()  # not moved while hidden, so redraw at current slices
 
+    # ── Rectangular ROIs (scripting API, not exposed in the GUI) ──────────
+
+    def add_roi(self, ras, width: float, height: float, planes=(0, 1, 2),
+                **kwargs) -> dict[int, int]:
+        """
+        Draw the same rectangular ROI in several viewports at once.
+
+        Thin wrapper over :meth:`SliceViewport.add_roi`, meant for scripted
+        runs (``BabelBrain.py --exec ...``) — e.g. outlining a target region
+        before :meth:`grab_screenshot`.
+
+        Parameters
+        ----------
+        ras : (3,) array-like
+            ROI centre in RAS world coordinates.  Each viewport projects it
+            onto the slice it is currently showing, so one RAS point is enough
+            whatever the orientation (``medical`` or ``affine``) and slice.
+        width, height : float
+            Extents in mm along each viewport's horizontal and vertical screen
+            axes.  Note these are per-view axes, so the same pair means
+            different anatomical directions in each view (medical mode: axial
+            X/Y, coronal X/Z, sagittal Y/Z).  Pass a single plane in `planes`
+            when the two numbers only make sense for one view.
+        planes : int | iterable of int
+            Which viewports to draw in.  0/1/2 are axial/coronal/sagittal in
+            medical mode, "Slice j"/"Slice i"/"Slice k" in affine mode.
+        **kwargs
+            ``color`` (default "#ffff00"), ``style`` (default "dashed"),
+            ``line_width``, ``dash_length``, ``visible`` — see
+            :meth:`SliceViewport.add_roi`.
+
+        Returns
+        -------
+        dict
+            ``{plane_idx: roi_id}`` handle, to be passed back to
+            :meth:`update_roi` or :meth:`remove_roi`.
+        """
+        if isinstance(planes, (int, np.integer)):
+            planes = (int(planes),)
+        handle: dict[int, int] = {}
+        for idx in planes:
+            idx = int(idx)
+            if not 0 <= idx < len(self._vps):
+                raise ValueError(f"plane index out of range: {idx}")
+            handle[idx] = self._vps[idx].add_roi(ras, width, height, **kwargs)
+        return handle
+
+    def update_roi(self, handle: dict[int, int], **kwargs) -> None:
+        """Change parameters of an ROI created by :meth:`add_roi`."""
+        for plane_idx, roi_id in handle.items():
+            self._vps[int(plane_idx)].update_roi(roi_id, **kwargs)
+
+    def remove_roi(self, handle: dict[int, int]) -> None:
+        """Delete an ROI created by :meth:`add_roi`."""
+        for plane_idx, roi_id in handle.items():
+            self._vps[int(plane_idx)].remove_roi(roi_id)
+
+    def clear_rois(self) -> None:
+        """Delete every ROI in all three viewports."""
+        for vp in self._vps:
+            vp.clear_rois()
+
+    # ── Zoom (scripting API; same code path as the mouse zoom) ────────────
+
+    def _plane_vps(self, planes) -> list:
+        if isinstance(planes, (int, np.integer)):
+            planes = (int(planes),)
+        vps = []
+        for idx in planes:
+            idx = int(idx)
+            if not 0 <= idx < len(self._vps):
+                raise ValueError(f"plane index out of range: {idx}")
+            vps.append(self._vps[idx])
+        return vps
+
+    def zoom(self, factor: float, planes=(0, 1, 2)) -> None:
+        """
+        Zoom by a relative factor (> 1 zooms in, < 1 zooms out), e.g.
+        ``viewer.zoom(1.2)`` is a 20 % zoom-in on all three viewports.
+        `planes` selects viewports as in :meth:`add_roi`.
+        """
+        for vp in self._plane_vps(planes):
+            vp.zoom(factor)
+
+    def set_zoom(self, level: float, planes=(0, 1, 2)) -> None:
+        """
+        Set the absolute magnification relative to the fit-to-viewport view
+        (1.0 = default, as after :meth:`reset_view`).  Survives window resizes.
+        """
+        for vp in self._plane_vps(planes):
+            vp.set_zoom(level)
+
+    def get_zoom(self, planes=(0, 1, 2)) -> list[float]:
+        """Current magnification of each requested viewport."""
+        return [vp.get_zoom() for vp in self._plane_vps(planes)]
+
+    def center_on(self, ras, planes=(0, 1, 2)) -> None:
+        """
+        Pan the viewports so the RAS point is at their centre, typically after
+        :meth:`zoom` / :meth:`set_zoom` to keep a target in view.
+
+        As with :meth:`add_roi`, each viewport projects `ras` onto the slice
+        it is showing, so slices are not changed (see :meth:`navigate_to_ras`).
+        `planes` selects viewports as in :meth:`add_roi`.
+        """
+        for vp in self._plane_vps(planes):
+            vp.center_on(ras)
+
     def reset_view(self) -> None:
         """
         Restore the default view for all volumes:
@@ -1741,7 +2299,7 @@ class NiftiViewer(QWidget):
         # 2. Push reset WL to all viewports and update layer panel readouts
         for vol_idx, rec in enumerate(self._volumes):
             for vp in self._vps:
-                vp.set_wl(vol_idx, rec.wl_window, rec.wl_level)
+                vp.set_wl(vol_idx, rec)
             self.wl_updated.emit(vol_idx, rec.wl_window, rec.wl_level)
 
         # 3. Reset camera (pan + zoom) and slider on each viewport
@@ -1990,7 +2548,7 @@ class NiftiViewer(QWidget):
         rec.wl_window = max(1.0, rec.wl_window + dw_norm * scale)
         rec.wl_level  = rec.wl_level  - dl_norm * scale
         for vp in self._vps:
-            vp.set_wl(idx, rec.wl_window, rec.wl_level)
+            vp.set_wl(idx, rec)
         self._colorbar.update_bar(rec)
         self.wl_updated.emit(idx, rec.wl_window, rec.wl_level)
 
@@ -2005,7 +2563,7 @@ class NiftiViewer(QWidget):
         rec.wl_window = max(0.1, window)
         rec.wl_level  = level
         for vp in self._vps:
-            vp.set_wl(vol_idx, rec.wl_window, rec.wl_level)
+            vp.set_wl(vol_idx, rec)
         if vol_idx == self._selected_vol:
             self._colorbar.update_bar(rec)
         self.wl_updated.emit(vol_idx, rec.wl_window, rec.wl_level)
@@ -2018,7 +2576,7 @@ class NiftiViewer(QWidget):
         rec.wl_window = rec.hi - rec.lo or 0.1
         rec.wl_level  = (rec.hi + rec.lo) / 2.0
         for vp in self._vps:
-            vp.set_wl(vol_idx, rec.wl_window, rec.wl_level)
+            vp.set_wl(vol_idx, rec)
         if vol_idx == self._selected_vol:
             self._colorbar.update_bar(rec)
         self.wl_updated.emit(vol_idx, rec.wl_window, rec.wl_level)
@@ -2236,21 +2794,21 @@ class NiftiViewerTab(QWidget):
         tb_lay.setSpacing(6)
 
         if stand_alone:
-            self._btn_open = QPushButton("  Open NIfTI…")
+            self._btn_open = QPushButton(TR("  Open NIfTI…"))
             self._btn_open.clicked.connect(self._open_base)
             tb_lay.addWidget(self._btn_open)
 
-        self._btn_overlay = QPushButton("  Add overlay…")
+        self._btn_overlay = QPushButton(TR("  Add overlay…"))
         self._btn_overlay.setEnabled(False)
         self._btn_overlay.clicked.connect(self._add_overlay)
         tb_lay.addWidget(self._btn_overlay)
 
         tb_lay.addWidget(_tb_sep())
 
-        mode_box = QGroupBox("Display mode")
+        mode_box = QGroupBox(TR("Display mode"))
         ml = QHBoxLayout(mode_box); ml.setContentsMargins(6,2,6,2); ml.setSpacing(12)
-        self._rb_affine  = QRadioButton("Affine (native axes)")
-        self._rb_medical = QRadioButton("Medical (RAS)")
+        self._rb_affine  = QRadioButton(TR("Affine (native axes)"))
+        self._rb_medical = QRadioButton(TR("Medical (RAS)"))
         self._rb_affine.setChecked(True)
         grp = QButtonGroup(self)
         grp.addButton(self._rb_affine,  0)
@@ -2261,9 +2819,9 @@ class NiftiViewerTab(QWidget):
 
         tb_lay.addWidget(_tb_sep())
 
-        conv_box = QGroupBox("Convention")
+        conv_box = QGroupBox(TR("Convention"))
         cl = QHBoxLayout(conv_box); cl.setContentsMargins(6,2,6,2)
-        self._cb_radio = QCheckBox("Neurological (flip L↔R)")
+        self._cb_radio = QCheckBox(TR("Neurological (flip L↔R)"))
         self._cb_radio.setEnabled(False)
         self._cb_radio.stateChanged.connect(
             lambda s: self.viewer.set_neurological(bool(s)))
@@ -2272,9 +2830,9 @@ class NiftiViewerTab(QWidget):
 
         tb_lay.addWidget(_tb_sep())
 
-        view_box = QGroupBox("View")
+        view_box = QGroupBox(TR("View"))
         vl = QHBoxLayout(view_box); vl.setContentsMargins(6,2,6,2); vl.setSpacing(10)
-        self._cb_crosshair = QCheckBox("Crosshairs")
+        self._cb_crosshair = QCheckBox(TR("Crosshairs"))
         self._cb_crosshair.setChecked(True)
         self._cb_crosshair.stateChanged.connect(
             lambda s: self.viewer.set_crosshair_visible(bool(s)))
@@ -2283,26 +2841,26 @@ class NiftiViewerTab(QWidget):
 
         tb_lay.addWidget(_tb_sep())
 
-        self._btn_screenshot = QPushButton("  📷 Screenshot…")
+        self._btn_screenshot = QPushButton(TR("  📷 Screenshot…"))
         self._btn_screenshot.setEnabled(False)
-        self._btn_screenshot.setToolTip("Save all three views side-by-side as a PNG")
+        self._btn_screenshot.setToolTip(TR("Save all three views side-by-side as a PNG"))
         self._btn_screenshot.clicked.connect(self._take_screenshot)
         tb_lay.addWidget(self._btn_screenshot)
 
-        self._btn_reset = QPushButton("  ↺ Reset view")
+        self._btn_reset = QPushButton(TR("  ↺ Reset view"))
         self._btn_reset.setEnabled(False)
         self._btn_reset.setToolTip(
-            "Restore default zoom, pan, slice positions and window/level for all volumes")
+            TR("Restore default zoom, pan, slice positions and window/level for all volumes"))
         self._btn_reset.clicked.connect(self._reset_view)
         tb_lay.addWidget(self._btn_reset)
 
         tb_lay.addWidget(_tb_sep())
 
         # ── RAS coordinate navigator ───────────────────────────────────
-        ras_box = QGroupBox("RAS (mm)")
+        ras_box = QGroupBox(TR("RAS (mm)"))
         ras_box.setToolTip(
-            "Current crosshair position in RAS world coordinates.\n"
-            "Type a value and press Enter (or click away) to navigate there.")
+            TR("Current crosshair position in RAS world coordinates.\n"
+            "Type a value and press Enter (or click away) to navigate there."))
         rl = QHBoxLayout(ras_box)
         rl.setContentsMargins(6, 1, 6, 1)
         rl.setSpacing(4)
@@ -2326,7 +2884,7 @@ class NiftiViewerTab(QWidget):
             edit = QLineEdit("0.0")
             edit.setValidator(QDoubleValidator(-9999., 9999., 2))
             edit.setStyleSheet(_coord_edit_style)
-            edit.setToolTip(f"RAS {axis} coordinate in mm")
+            edit.setToolTip(TR("RAS %s coordinate in mm") % axis)
             edit.returnPressed.connect(self._on_ras_entered)
             edit.editingFinished.connect(self._on_ras_entered)
             rl.addWidget(edit)
@@ -2525,7 +3083,7 @@ def main():
     app.setApplicationName("NIfTI Viewer")
 
     win = NiftiViewerWindow(stand_alone=True)
-    win.setWindowTitle("NIfTI Viewer — Multi-Volume")
+    win.setWindowTitle(TR("NIfTI Viewer — Multi-Volume"))
     win.resize(1580, 620)
     win.show()
 

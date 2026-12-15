@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ui version="4.0">
- <class>Dialog</class>
- <widget class="QDialog" name="Dialog">
+ <class>OptionsDialog</class>
+ <widget class="QDialog" name="OptionsDialog">
   <property name="geometry">
    <rect>
     <x>0</x>
@@ -98,17 +98,17 @@
      </property>
      <item>
       <property name="text">
-       <string>AdaptiveStochasticGradientDescent</string>
+       <string notr="true">AdaptiveStochasticGradientDescent</string>
       </property>
      </item>
      <item>
       <property name="text">
-       <string>FiniteDifferenceGradientDescent</string>
+       <string notr="true">FiniteDifferenceGradientDescent</string>
       </property>
      </item>
      <item>
       <property name="text">
-       <string>QuasiNewtonLBFGS</string>
+       <string notr="true">QuasiNewtonLBFGS</string>
       </property>
      </item>
     </widget>
@@ -1554,7 +1554,7 @@ for large thermal simulation</string>
       <enum>Qt::LayoutDirection::LeftToRight</enum>
      </property>
      <property name="text">
-      <string>Force no absortpion in skull and scalp</string>
+      <string>Force no absorption in skull and scalp</string>
      </property>
     </widget>
    </widget>

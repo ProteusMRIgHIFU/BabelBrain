@@ -182,7 +182,7 @@ binaries = []
 # --execute / --code and --serve CLI entries; 'ArtifactIO' is imported by the
 # server and (guarded) by the pipeline modules. List them so the frozen binary
 # always bundles them.
-hiddenimports = ['scripting', 'server', 'ArtifactIO',
+hiddenimports = ['scripting', 'server', 'ArtifactIO', 'FastGzip',
                  'RemoteServers', 'RunServerCalculation',
                  'client_functions', 'GUIComponents.RemoteServerDialog']
 upx_exclude_list = []
@@ -223,6 +223,10 @@ commonDatas = collect_transducer_configs() + collect_gpu_kernels() + [
     ("../TranscranialModeling/ct_to_density_calibration_cph2025_line_v1.csv", "./"),
 ]
 
+# Compiled UI string catalogues (see Localization.py and i18n/README.md). Only
+# the .qm files are needed at run time; the .ts sources stay out of the bundle.
+# glob so that new languages/modes are picked up without touching this list.
+commonDatas += [(f, "./i18n") for f in sorted(glob("i18n" + os.sep + "*.qm"))]
 # Fail the build rather than shipping an app that is missing a resource: a
 # source path that no longer exists is silently dropped by PyInstaller, which
 # is how the pre-UserTx transducer layout survived in this spec unnoticed.
@@ -266,7 +270,8 @@ print("\nCommon Hidden Imports:\n" + "\n".join(map(str, commonhidden)))  # print
 # pyvista backs the 3D views in BabelDatasetPreps and the custom-transducer
 # verification dialog; pyvistaqt is only listed in some environment files, so
 # a missing one is skipped rather than failing the build.
-od, ob, ohi = collect_optional_packages(["pyvista", "pyvistaqt"])
+# isal (ISA-L gzip, used by FastGzip) is optional: saves fall back to zlib.
+od, ob, ohi = collect_optional_packages(["pyvista", "pyvistaqt", "isal"])
 datas += od
 binaries += ob
 hiddenimports += ohi
