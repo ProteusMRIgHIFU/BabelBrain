@@ -24,6 +24,24 @@ from pyvistaqt import QtInteractor
 from GUIComponents.AppStyle import style_nav_toolbar
 from GUIComponents.pyvista_navigation_toolbar import PyVistaNavigationToolbar
 
+# Acoustic slice planes: (horizontal axis, vertical axis, axis the plane cuts)
+ACOUSTIC_PLANES = {"XZ": ("x", "z", "y"), "YZ": ("y", "z", "x"), "XY": ("x", "y", "z")}
+
+
+def get_acoustic_plane(acoustic_data, grid_info, plane):
+    """
+    Slice in plane (XZ, YZ or XY) of acoustic_data, ordered (z, y, x): XZ and YZ through the middle of the
+    domain, XY at the depth of the maximum amplitude. Returns the coordinates (m) of each axis, the cut axis
+    reduced to the slice position, and the amplitudes ordered (x, y, z) with a length 1 cut axis
+    """
+    field = np.abs(acoustic_data).T
+    coords = {axis: np.linspace(grid_info[f"{axis}fmin"], grid_info[f"{axis}fmax"], n) for axis, n in zip("xyz", field.shape)}
+    cut = ACOUSTIC_PLANES[plane][2]
+    cut_index = "xyz".index(cut)
+    index = np.unravel_index(field.argmax(), field.shape)[2] if cut == "z" else field.shape[cut_index] // 2
+    coords[cut] = coords[cut][index:index + 1]
+    return coords, np.take(field, [index], axis=cut_index)
+
 
 class PyVistaPlotWidget(QWidget):
     def __init__(
@@ -72,67 +90,11 @@ class PyVistaPlotWidget(QWidget):
             self._toggle_acoustic_slice
         )
 
-        spatial_step = grid_info["spatial_step"]
+        self._full_grid_bounds = tuple(grid_info[key] * 1e3 for key in ("xfmin", "xfmax", "yfmin", "yfmax", "zfmin", "zfmax"))
 
-        xfmin = grid_info["xfmin"]
-        xfmax = grid_info["xfmax"]
-
-        yfmin = grid_info["yfmin"]
-        yfmax = grid_info["yfmax"]
-        y_middle = (yfmin + yfmax) / 2
-
-        zfmin = grid_info["zfmin"]
-        zfmax = grid_info["zfmax"]
-
-        self._full_grid_bounds = (
-            xfmin * 1e3,
-            xfmax * 1e3,
-            yfmin * 1e3,
-            yfmax * 1e3,
-            zfmin * 1e3,
-            zfmax * 1e3,
-        )
-
-        xfield = np.linspace(
-            xfmin,
-            xfmax,
-            int(np.ceil((xfmax - xfmin) / spatial_step)) + 1,
-        )
-
-        yfield = np.array([y_middle])
-
-        zfield = np.linspace(
-            zfmin,
-            zfmax,
-            int(np.ceil((zfmax - zfmin) / spatial_step)) + 1,
-        )
-
-        xp, yp, zp = np.meshgrid(
-            xfield * 1e3,
-            yfield * 1e3,
-            zfield * 1e3,
-            indexing="ij",
-        )
-
-        grid = pv.StructuredGrid(xp, yp, zp)
-
-        scalar_values = np.abs(acoustic_data.T).ravel(order="F")
-
-        if scalar_values.size != grid.n_points:
-            raise ValueError(
-                "The number of pressure values does not match the "
-                f"structured grid: {scalar_values.size} values for "
-                f"{grid.n_points} points."
-            )
-
-        self.acoustic_actor = self.plotter.add_mesh(
-            grid,
-            scalars=scalar_values,
-            show_scalar_bar=False,
-            opacity=0.9,
-            cmap=plt.cm.jet,
-        )
-        self.acoustic_actor.SetVisibility(False)
+        # Full acoustic field (z, y, x), shown as one slice plane at a time
+        self._acoustic_data, self._grid_info, self.acoustic_actor = acoustic_data, grid_info, None
+        self.set_acoustic_plane("XZ")
 
         # Rename variables for annular txs
         if "RingFaceDisplay" in tx:
@@ -398,6 +360,16 @@ class PyVistaPlotWidget(QWidget):
         if hasattr(self, "nav_toolbar"):
             self.nav_toolbar.push_current_view()
 
+    def set_acoustic_plane(self, plane):
+        """Show the acoustic slice in plane (XZ, YZ or XY), keeping whether it is visible"""
+        coords, values = get_acoustic_plane(self._acoustic_data, self._grid_info, plane)
+        if self.acoustic_actor is not None:
+            self.plotter.remove_actor(self.acoustic_actor, render=False)
+        grid = pv.StructuredGrid(*np.meshgrid(*(coords[axis] * 1e3 for axis in "xyz"), indexing="ij"))
+        self.acoustic_actor = self.plotter.add_mesh(grid, scalars=values.ravel(order="F"), show_scalar_bar=False, opacity=0.9, cmap=plt.cm.jet)
+        self.acoustic_actor.SetVisibility(self.acoustic_slice_checkbox.isChecked())
+        self.plotter.render()
+
     def _visible_tx_bounds(self):
         """Bounds of the transducer and origin, plus any markers currently visible."""
         actors = {'focal_spot': self.focal_spot_actor, 'outplane': self.outplane_actor}
@@ -487,7 +459,7 @@ class TransducerVerificationDialog(QDialog):
     ):
         super().__init__(parent)
 
-        acoustic_slice = acoustic_data[:, acoustic_data.shape[1] // 2, :]  # Get xz slice at middle y
+        self._acoustic_data, self._grid_info = acoustic_data, grid_info
 
         self.setWindowTitle(
             "Please verify transducer geometry/performance"
@@ -498,25 +470,33 @@ class TransducerVerificationDialog(QDialog):
 
         main_layout = QVBoxLayout(self)
         plots_layout = QHBoxLayout()
-        # Both titles share the height of the element subset selector so the plotting areas stay aligned
-        self._title_height = QComboBox().sizeHint().height() if element_subsets else 0
+        # Both titles share the height of the selectors in them so the plotting areas stay aligned
+        self._title_height = QComboBox().sizeHint().height()
 
         self.geometry_plot = PyVistaPlotWidget(
             tx=tx_data,
             grid_info=grid_info,
-            acoustic_data=acoustic_slice,
+            acoustic_data=acoustic_data,
             focal_spot=focal_spot,
             focal_spot_label=focal_spot_label,
             outplane_z=outplane_z,
             element_subsets=element_subsets,
         )
-        self.image_canvas = self._create_image_plot(acoustic_slice, grid_info)
+        self.image_canvas = self._create_image_plot()
+
+        # Acoustic slice plane selector, for both the water sim plot and the slice in the geometry view
+        self.plane_combo = QComboBox()
+        for plane in ACOUSTIC_PLANES:
+            self.plane_combo.addItem(f"{plane} Slice", plane)
+        self.plane_combo.currentIndexChanged.connect(lambda: self._set_acoustic_plane(self.plane_combo.currentData()))
+        self._set_acoustic_plane("XZ")
 
         geometry_container = self._wrap_widget(self.geometry_plot, "Transducer Geometry", getattr(self.geometry_plot, "subset_combo", None))
 
         (image_container, self.image_plot_widget) = self._wrap_plot(
             self.image_canvas,
             "Acoustics Water Sim",
+            self.plane_combo,
         )
 
         # Keep the two toolbar rows identical in height so the actual
@@ -563,27 +543,9 @@ class TransducerVerificationDialog(QDialog):
 
         self.image_canvas.draw()
 
-    def _wrap_plot(self, canvas, title):
-        container = QWidget()
-
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(2)
-
-        title_label = QLabel(title)
-        title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        font = title_label.font()
-        font.setBold(True)
-        title_label.setFont(font)
-        title_label.setMinimumHeight(self._title_height)
-
+    def _wrap_plot(self, canvas, title, title_widget=None):
         plot_widget = PlotWidget(canvas)
-
-        layout.addWidget(title_label)
-        layout.addWidget(plot_widget, stretch=1)
-
-        return container, plot_widget
+        return self._wrap_widget(plot_widget, title, title_widget), plot_widget
 
     def _wrap_widget(self, widget, title, title_widget=None):
         container = QWidget()
@@ -600,7 +562,7 @@ class TransducerVerificationDialog(QDialog):
         title_label.setFont(font)
         title_label.setMinimumHeight(self._title_height)
 
-        # Title stays centred, an optional widget (element subset selector) sits on its right
+        # Title stays centred, an optional widget (element subset or slice plane selector) sits on its right
         title_row = QGridLayout()
         title_row.addWidget(title_label, 0, 0)
         if title_widget is not None:
@@ -610,35 +572,39 @@ class TransducerVerificationDialog(QDialog):
 
         return container
 
-    @staticmethod
-    def _create_image_plot(image_data, grid_info):
+    def _create_image_plot(self):
         figure = Figure(
             figsize=(2, 4),
             tight_layout=True,
         )
         canvas = FigureCanvasQTAgg(figure)
 
-        axes = figure.add_subplot(111)
-
-        extents = (
-            grid_info['xfmin'] * 1e3,
-            grid_info['xfmax'] * 1e3,
-            grid_info['zfmax'] * 1e3, # image row 0 is zfmin, at the top
-            grid_info['zfmin'] * 1e3,
-        )
-        image = axes.imshow(
-            image_data/image_data.max(),
-            extent=extents,
-            cmap=plt.cm.jet,
-        )
-
-        axes.set_xlabel("X (mm)")
-        axes.set_ylabel("Z (mm)")
+        # Image filled in by _set_acoustic_plane
+        self._image_axes = figure.add_subplot(111)
+        self._image = self._image_axes.imshow(np.zeros((2, 2)), cmap=plt.cm.jet, vmin=0, vmax=1)
 
         figure.colorbar(
-            image,
-            ax=axes,
+            self._image,
+            ax=self._image_axes,
             label="Normalized Amplitude",
         )
 
         return canvas
+
+    def _set_acoustic_plane(self, plane):
+        """Show the acoustic slice in plane (XZ, YZ or XY) in the water sim plot and the geometry view"""
+        coords, values = get_acoustic_plane(self._acoustic_data, self._grid_info, plane)
+        horizontal, vertical, cut = ACOUSTIC_PLANES[plane]
+        image = np.squeeze(values, axis="xyz".index(cut)).T # rows along the vertical axis, row 0 drawn at the top
+        h, v = coords[horizontal] * 1e3, coords[vertical] * 1e3
+        if vertical == "z": # z increases downwards, away from the transducer, as in the geometry view
+            extent = (h[0], h[-1], v[-1], v[0])
+        else: # y increases upwards
+            image, extent = image[::-1], (h[0], h[-1], v[0], v[-1])
+        self._image.set_data(image / image.max())
+        self._image.set_extent(extent)
+        self._image_axes.set_xlabel(f"{horizontal.upper()} (mm)")
+        self._image_axes.set_ylabel(f"{vertical.upper()} (mm)")
+        self._image_axes.set_title(f"{cut.upper()} = {coords[cut][0] * 1e3:.1f} mm")
+        self.image_canvas.draw_idle()
+        self.geometry_plot.set_acoustic_plane(plane)
