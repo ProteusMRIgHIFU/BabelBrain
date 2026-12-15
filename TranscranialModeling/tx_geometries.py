@@ -336,13 +336,19 @@ def generate_flat_array_2d_tx(element_coords, num_elements, tx_elem_width, deads
                                         flat_2d_array_tx['VertDisplay'][:,1].max()-flat_2d_array_tx['VertDisplay'][:,1].min()]);
     return flat_2d_array_tx
 
-def generate_array_3d_tx(frequency,element_coords, element_normals=None,num_elements=0, element_properties={}, focal_length=0.0, deadspace=0.0,rotation_z=0.0, validate_elements=True, ppw_surface=12.0, sos=1500):
+def generate_array_3d_tx(frequency,element_coords, element_normals=None,num_elements=0, element_properties={}, focal_length=0.0, deadspace=0.0,rotation_z=0.0, validate_elements=True, ppw_surface=12.0, sos=1500, coordinate_sys="cartesian"):
     '''
     Creates an individual tx element and performs matrix operations to copy/move to every tx element location
     in a 3D array
     '''
     wavelength = sos / frequency
     lstep = wavelength / ppw_surface
+
+    # Spherical element coordinates (r, theta from +z, phi from +x, angles in degrees) and normal directions (theta, phi in degrees) to cartesian
+    if coordinate_sys == "spherical":
+        element_coords = spherical_to_cart(np.column_stack((element_coords[:, 0], np.deg2rad(element_coords[:, 1]), np.deg2rad(element_coords[:, 2]))))
+        if element_normals is not None:
+            element_normals = spherical_to_cart(np.column_stack((np.ones(len(element_normals)), np.deg2rad(element_normals[:, 0]), np.deg2rad(element_normals[:, 1]))))
 
     # Elements are given with the transducer above the focal spot (z > 0), reverse their sign so that after the
     # z rotation matrix below (which also reverses x and y) they are placed as in generate_focused_array_tx: (x, y, -z)
