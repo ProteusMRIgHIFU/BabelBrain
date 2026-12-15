@@ -1654,7 +1654,7 @@ class CustomTransducer:
         nxf=len(xfield)
         nyf=len(yfield)
         nzf=len(zfield)
-        xp,yp,zp=np.meshgrid(xfield,yfield,zfield)
+        xp,yp,zp=np.meshgrid(xfield,yfield,zfield,indexing='ij') # field axes in x, y, z order
 
         Amp = 60e3/Material['Water'][0]/SpeedofSoundWater(20.0) #60 kPa
 

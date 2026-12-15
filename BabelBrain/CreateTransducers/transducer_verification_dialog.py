@@ -623,8 +623,8 @@ class TransducerVerificationDialog(QDialog):
         extents = (
             grid_info['xfmin'] * 1e3,
             grid_info['xfmax'] * 1e3,
+            grid_info['zfmax'] * 1e3, # image row 0 is zfmin, at the top
             grid_info['zfmin'] * 1e3,
-            grid_info['zfmax'] * 1e3,
         )
         image = axes.imshow(
             image_data/image_data.max(),
