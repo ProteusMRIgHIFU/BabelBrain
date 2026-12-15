@@ -81,8 +81,8 @@ class BabelFTD_Simulations(BabelFTD_Simulations_BASE):
             ZSteering=self._ZSteering,
             Aperture=self._Aperture,  # m, aperture of the Tx, used to calculated cross section area entering the domain
             FocalLength=self._FocalLength,
-            InDiameters=self._InDiameters,  # inner diameter of rings
-            OutDiameters=self._OutDiameters,  # outer diameter of rings
+            InDiameters=self.SelectTxSet(self._InDiameters),  # inner diameter of rings
+            OutDiameters=self.SelectTxSet(self._OutDiameters),  # outer diameter of rings
             **kargs,
         )
 

@@ -215,6 +215,9 @@ PlanTUS: #This information is to interface with the PlanTUS tool - Synthectic
 
 ElementSize: 0.00258
 NumElements: 256
+ElementSubsets: # Tx Elements Set subsets, [first, last] element index
+  Sector1: [0, 127]
+  Sector2: [128, 255]
 Elements:
   X:
     - -0.001540000000000

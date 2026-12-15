@@ -302,6 +302,8 @@ class BabelFTD_Simulations_BASE(object):
                  OptimizedWeightsFile='',
                  AIRMASK=None,
                  TxSystem='',
+                 TxSet=None, # selected Tx Elements Set, saved with the results
+                 element_subsets=None, # {name: [first, last]} element index ranges of the Tx Elements Sets
                  bTVUS_OPERATION=False, # transvertebra operation
                  **kargs):
         self._MASKFNAME=MASKFNAME
@@ -349,12 +351,26 @@ class BabelFTD_Simulations_BASE(object):
         self._OptimizedWeightsFile=OptimizedWeightsFile
         self._AIRMASK=AIRMASK
         self._TxSystem = TxSystem
+        self._TxSet = TxSet
+        self._element_subsets = element_subsets or {}
         self._bTVUS_OPERATION=bTVUS_OPERATION
 
         if os.environ.get('BABELBRAIN_TSUS_EXVIVO','0') != '0':
             self._MappingMethod='VertebraMappingV' +os.environ['BABELBRAIN_TSUS_EXVIVO'].strip()
 
 
+    def SelectTxSet(self,values):
+        '''
+        Entries of the selected Tx Elements Set (TxSet in element_subsets) from values with one entry per
+        element (a list, array, range or a dict of them), all entries for Total or without subsets
+        '''
+        if self._TxSet not in self._element_subsets:
+            return values
+        first,last=self._element_subsets[self._TxSet]
+        if isinstance(values,dict):
+            return {key: entries[first:last+1] for key, entries in values.items()}
+        return values[first:last+1]
+    
     def CreateSimConditions(self,**kargs):
         raise NotImplementedError("Need to implement this")
 
@@ -629,6 +645,8 @@ class BabelFTD_Simulations_BASE(object):
             DataForSim['SDR']=self._SDR
         DataForSim['TxElemCenters']=self._TxElemCenters
         DataForSim['TxSystem']=self._TxSystem
+        if self._TxSet is not None:
+            DataForSim['TxSet']=self._TxSet
 
     def Step10_GetResults(self,FILENAMES,subsamplingFactor=1,bMinimalSaving=False,bUseRayleighForWater=False,FILENAMESWater=None):
         ss=subsamplingFactor

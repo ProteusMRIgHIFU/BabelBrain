@@ -1,6 +1,6 @@
 # =============================================================================
 # BabelBrain custom transducer template: flat_array_2D
-# Template Version: 1.0
+# Template Version: 1.1
 #
 # Square elements in a single flat plane, steerable in x, y and z.
 # Coordinate origin: centre of the array, in the plane of the element faces.
@@ -100,6 +100,11 @@ steering:
     z: [0.02, 0.1]                      # Focal depths measured from the array plane (min must be > 0)
 
 # ---------- Optional ---------------------------------------------------------
+# Element subsets selectable in BabelBrain: [first, last] element index (0-based, inclusive)
+# element_subsets:
+#     Half1: [0, 127]
+#     Half2: [128, 255]
+
 # mechanical_adjustment: [-0.010, 0.010]  # Lateral X/Y mechanical adjustment limits [min, max] (m). Values shown are the defaults.
 
 # PlanTUS tables, one entry per frequency (distances in m).

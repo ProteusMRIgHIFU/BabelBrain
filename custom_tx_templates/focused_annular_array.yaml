@@ -1,6 +1,6 @@
 # =============================================================================
 # BabelBrain custom transducer template: focused_annular_array
-# Template Version: 1.0
+# Template Version: 1.1
 #
 # Concentric rings on a spherical cap sharing one geometric focus, steered along the
 # beam (z) axis only. Rings are centred on the z axis; +z points from the transducer
@@ -38,6 +38,11 @@ steering:
     z: [-0.03794, 0.01956]              # Axial offset [min, max] (m) from the natural focus; negative moves towards the transducer, abs(min) <= focal_length
 
 # ---------- Optional ---------------------------------------------------------
+# Element subsets selectable in BabelBrain: [first, last] ring index (0-based, inclusive)
+# element_subsets:
+#     Half1: [0, 1]
+#     Half2: [2, 3]
+
 # mechanical_adjustment: [-0.010, 0.010]  # Lateral X/Y mechanical adjustment limits [min, max] (m). Values shown are the defaults.
 
 # PlanTUS tables, one entry per frequency (distances in m).

@@ -4,8 +4,10 @@ import numpy as np
 from matplotlib import pyplot as plt
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from scipy.io import loadmat
+from scipy.spatial.transform import Rotation as R
 
-def generate_annular_curved_surface(length_step, focal_length, outer_diameter, inner_diameter=0):
+
+def generate_annular_curved_surface(length_step, focal_length, outer_diameter, inner_diameter=0.0):
     """
     One sentence summary of what the method does.
     
@@ -192,7 +194,7 @@ def generate_annular_array_tx(frequency, focal_length, inner_diameters, outer_di
 
     return annular_array_tx
 
-def generate_square_element(tx_elem_length, deadspace, frequency, sos=1500, ppw=12.0):
+def generate_square_element(tx_elem_length, frequency, sos=1500, ppw=12.0):
     """
     One sentence summary of what the method does.
     
@@ -238,7 +240,7 @@ def generate_square_element(tx_elem_length, deadspace, frequency, sos=1500, ppw=
     element_centers_xx, element_centers_yy = np.meshgrid(centers_x, centers_x)
     centres[:, 0] = element_centers_xx.flatten()
     centres[:, 1] = element_centers_yy.flatten()
-    centres[:, 2] = deadspace
+    centres[:, 2] = 0.0
 
     # Top Left Corner
     vertices_display[0::4, 0] = centres[:, 0] - half_step
@@ -256,9 +258,10 @@ def generate_square_element(tx_elem_length, deadspace, frequency, sos=1500, ppw=
     vertices_display[3::4, 0] = centres[:, 0] - half_step
     vertices_display[3::4, 1] = centres[:, 1] + half_step
 
-    vertices_display[:, 2] = deadspace
+    vertices_display[:, 2] = 0.0
 
     tx["center"] = centres
+    tx["elemcenter"] = np.zeros((1, 3))
     tx["ds"] = ds
     tx["normal"] = normals
     tx["VertDisplay"] = vertices_display
@@ -273,8 +276,9 @@ def generate_flat_array_2d_tx(element_coords, num_elements, tx_elem_width, deads
     '''
 
     # Individual tx element
-    tx_element = generate_square_element(tx_elem_width, deadspace, frequency, sos, ppw_surface)
-    
+    tx_element = generate_square_element(tx_elem_width, frequency, sos, ppw_surface)
+    shift_tx(tx_element,deadspace)
+
     # Validate element coords
     if validate_elements:
         check_normal_distance_tolerance(element_coords,num_elements,tx_elem_width)
@@ -331,6 +335,115 @@ def generate_flat_array_2d_tx(element_coords, num_elements, tx_elem_width, deads
     flat_2d_array_tx['Aperture'] = np.max([flat_2d_array_tx['VertDisplay'][:,0].max()-flat_2d_array_tx['VertDisplay'][:,0].min(),
                                         flat_2d_array_tx['VertDisplay'][:,1].max()-flat_2d_array_tx['VertDisplay'][:,1].min()]);
     return flat_2d_array_tx
+
+def generate_array_3d_tx(frequency,element_coords, element_normals=None,num_elements=0, element_properties={}, focal_length=0.0, deadspace=0.0,rotation_z=0.0, validate_elements=True, ppw_surface=12.0, sos=1500, coordinate_sys="cartesian"):
+    '''
+    Creates an individual tx element and performs matrix operations to copy/move to every tx element location
+    in a 3D array
+    '''
+    wavelength = sos / frequency
+    lstep = wavelength / ppw_surface
+
+    # Spherical element coordinates (r, theta from +z, phi from +x, angles in degrees) and normal directions (theta, phi in degrees) to cartesian
+    if coordinate_sys == "spherical":
+        element_coords = spherical_to_cart(np.column_stack((element_coords[:, 0], np.deg2rad(element_coords[:, 1]), np.deg2rad(element_coords[:, 2]))))
+        if element_normals is not None:
+            element_normals = spherical_to_cart(np.column_stack((np.ones(len(element_normals)), np.deg2rad(element_normals[:, 0]), np.deg2rad(element_normals[:, 1]))))
+
+    # Elements are given with the transducer above the focal spot (z > 0), reverse their sign so that after the
+    # z rotation matrix below (which also reverses x and y) they are placed as in generate_focused_array_tx: (x, y, -z)
+    element_coords = -element_coords
+    if element_normals is not None:
+        element_normals = -element_normals
+
+    # Individual tx element
+    element_type = element_properties['type']
+    if element_type == 'curved':
+        tx_element = generate_curved_surface(length_step=lstep, outer_diameter=element_properties['outer_diameter'], focal_length=element_properties['focal_length'])
+    elif element_type == 'annular':
+            tx_element = generate_annular_curved_surface(length_step=lstep,focal_length=element_properties['focal_length'],outer_diameter=element_properties['outer_diameter'],inner_diameter=element_properties['inner_diameter'])
+    elif element_type == 'annular_flat':
+        if 'focal_length' not in element_properties:
+            element_properties['focal_length'] = 1e3
+        tx_element = generate_annular_curved_surface(length_step=lstep,focal_length=element_properties['focal_length'],outer_diameter=element_properties['outer_diameter'],inner_diameter=element_properties['inner_diameter'])
+    elif element_type == 'square':
+        tx_element = generate_square_element(element_properties['width'], frequency, sos, ppw_surface)
+    
+    # Move back to origin
+    if 'focal_length' in element_properties:
+        shift_tx(tx_element,element_properties['focal_length'])
+
+    # Validate element coords, element width is the outer diameter (curved/annular) or the square width
+    if validate_elements:
+        check_normal_distance_tolerance(element_coords,num_elements,element_properties.get('outer_diameter', element_properties.get('width')))
+
+    # Initialization
+    array_3d_tx = {}
+    array_3d_tx["center"] = np.zeros((0, 3))
+    array_3d_tx["elemcenter"] = np.zeros((num_elements, 3))
+    array_3d_tx["ds"] = np.zeros((0, 1))
+    array_3d_tx["normal"] = np.zeros((0, 3))
+    array_3d_tx["elemdims"] = tx_element["ds"].size
+    array_3d_tx["NumberElems"] = array_3d_tx["elemcenter"].shape[0]
+    array_3d_tx["VertDisplay"] = np.zeros((0, 3))
+    array_3d_tx["FaceDisplay"] = np.zeros((0, 4), np.int64)
+
+    # Rotation matrix for z axis
+    if isinstance(rotation_z, np.ndarray) and rotation_z.ndim == 2:
+        rotation_matrix_z = rotation_z
+    else:
+        rotation_z = np.deg2rad(rotation_z)
+        rotation_matrix_z = np.array([
+            [-np.cos(rotation_z), np.sin(rotation_z), 0],
+            [-np.sin(rotation_z), -np.cos(rotation_z), 0],
+            [0, 0, 1],
+        ])
+
+    for n in range(element_coords.shape[0]):
+
+        # Orient surface to follow supplied normals
+        if element_normals is not None:
+            default_normal = np.array([0, 0, 1])
+            target_normal = element_normals[n]
+            rot, _ = R.align_vectors([target_normal], [default_normal])
+            current_element_center = rot.apply(tx_element["center"])
+        else:
+            current_element_center =  tx_element["center"]
+
+        # Get centre coordinates for each ds surface in current tx element
+        current_element_center = current_element_center + element_coords[n, :]
+        current_element_center = (rotation_matrix_z @ current_element_center.T).T # Rotation around z axis
+
+        # Center of whole tx element
+        array_3d_tx["elemcenter"][n, :] = np.mean(current_element_center, axis=0)
+
+        # Normal vector stays the same as individual element
+        normal = rot.apply(tx_element['normal'])
+        normal = (rotation_matrix_z @ normal.T).T
+
+        # Get coordinates for each vertex/corner of each ds surface in current tx element
+        vertices_display = rot.apply(tx_element["VertDisplay"])
+        vertices_display = vertices_display + element_coords[n, :]
+        vertices_display = (rotation_matrix_z @ vertices_display.T).T   # Rotation around z axis
+        
+        prev_face_length = array_3d_tx["VertDisplay"].shape[0]
+
+        # Add current tx element values to overall tx
+        array_3d_tx["center"] = np.vstack((array_3d_tx["center"], current_element_center))
+        array_3d_tx["ds"] = np.vstack((array_3d_tx["ds"], tx_element["ds"]))
+        array_3d_tx["normal"] = np.vstack((array_3d_tx["normal"], normal))
+        array_3d_tx["VertDisplay"] = np.vstack((array_3d_tx["VertDisplay"], vertices_display))
+        array_3d_tx["FaceDisplay"] = np.vstack((array_3d_tx["FaceDisplay"], tx_element["FaceDisplay"] + prev_face_length))
+
+    print('Aperture dimensions (x,y) =',array_3d_tx['VertDisplay'][:,0].max()-array_3d_tx['VertDisplay'][:,0].min(),
+                                        array_3d_tx['VertDisplay'][:,1].max()-array_3d_tx['VertDisplay'][:,1].min())
+    array_3d_tx['Aperture'] = np.max([array_3d_tx['VertDisplay'][:,0].max()-array_3d_tx['VertDisplay'][:,0].min(),
+                                        array_3d_tx['VertDisplay'][:,1].max()-array_3d_tx['VertDisplay'][:,1].min()])
+
+    # Shift elements up by focal length
+    shift_tx(array_3d_tx,focal_length)
+
+    return array_3d_tx
 
 def generate_flat_annular_array_tx(frequency, aperture, focal_length, inner_diameters, outer_diameters, sos=1500, ppw_surface=8, is_original_dimensions=False, enlargement_factor=None):
     
@@ -462,6 +575,9 @@ def check_angular_distance_tolerance(element_coords,num_elements,focal_length,di
         raise ValueError("There are some tx elements spaced closer than the minimum allowable distance")
 
 def check_normal_distance_tolerance(element_coords,num_elements,distance_tolerance=0):
+    if num_elements < 2: # a single element has no neighbour to overlap
+        return
+    
     min_inter_element_distance = distance_tolerance # Units: m
     print('*****\nMinimal flat distance\n*****', min_inter_element_distance)
     
