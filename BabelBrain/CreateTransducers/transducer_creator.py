@@ -28,7 +28,7 @@ from CreateTransducers.transducer_verification_dialog import (
     TransducerVerificationDialog,
 )
 from RunServerCalculation import RAYLEIGH_PLANTUS, RAYLEIGH_TEST, RunServerCalculation
-from TranscranialModeling.tx_geometries import shift_tx
+from TranscranialModeling.tx_geometries import generate_array_3d_tx, shift_tx, spherical_to_cart
 from Utils.custom_tx import register_template_aliases
 from Utils.paths import bundle_root
 from Utils.rayleigh_plantus import (MODE_ANNULAR, MODE_ARRAY, MODE_NONE,
@@ -58,40 +58,53 @@ DEFAULT_YAML_KEY_RENAMES = {
 CUSTOM_TRANSDUCERS_FOLDER = Path.home() / '.config' / 'BabelBrain' / 'Transducers'
 TX_GEOMETRIES = {
     "simple_focused": {
-        "annular": False,
+        "annular_array": False,
         "coordinate_system": "cartesian",
-        "flat": False,
+        "focal_spot": True,
         "spherical": True,  # single spherical cap
         "steering_axes": None,
     },
     "flat_annular_array": {
-        "annular": True,
+        "annular_array": True,
         "coordinate_system": "spherical",
-        "flat": True,
+        "focal_spot": False,
         "spherical": False,
         "steering_axes": {"z"},  # can only steer along depth axis
     },
     "focused_annular_array": {
-        "annular": True,
+        "annular_array": True,
         "coordinate_system": "spherical",
-        "flat": False,
+        "focal_spot": True,
         "spherical": True,
         "steering_axes": {"z"},  # can only steer along depth axis
     },
     "flat_array_2D": {
-        "annular": False,
+        "annular_array": False,
         "coordinate_system": "cartesian",
-        "flat": True,
+        "focal_spot": False,
         "spherical": False,
         "steering_axes": {"x", "y", "z"},  # full 3D steering
     },
     "focused_array": {
-        "annular": False,
+        "annular_array": False,
         "coordinate_system": ("cartesian", "spherical"),  # user-selectable
-        "flat": False,
+        "focal_spot": True,
         "spherical": True,
         "steering_axes": {"x", "y", "z"},  # full 3D steering
     },
+    "custom_3D": {
+        "annular_array": False,
+        "coordinate_system": ("cartesian", "spherical"),
+        "focal_spot": True,
+        "spherical": False,
+        "steering_axes": {"x", "y", "z"},
+    }
+}
+CUSTOM_3D_ELEMENT_PROPERTIES = {
+    "curved": ("outer_diameter", "focal_length"),
+    "annular": ("inner_diameter", "outer_diameter", "focal_length"),
+    "annular_flat": ("inner_diameter", "outer_diameter"),
+    "square": ("width",),
 }
 VALID_FREQUENCIES = range(200000,1001000,1000)
 FLAT_FOCAL_LENGTH = 1.0e3 # m, flat geometries have no natural focus
@@ -135,7 +148,6 @@ def restore_msgbox() -> None:
 # Main Class
 # =============================================================================
 
-
 class CustomTransducer:
 
     def __init__(self, bb_version: str, transducer_yaml: str = '', gpu: str = '', computing_backend: str = '', remote_server: dict | None = None) -> None:
@@ -150,15 +162,18 @@ class CustomTransducer:
         self.distance_outplane_to_focus: float | None = None
         self.elements: dict | None = None
         self.element_size: float | None = None
+        self.element_subsets: dict | None = None
         self.frequencies: list[int] = []
         self.focal_length: float | None = None
         self.geometry_type: str | None = None
         self.gpu = gpu
         self.is_gpu_initialized = False
-        self.is_annular: bool = False
-        self.is_flat: bool = False
+        self.is_annular_array: bool = False
+        self.has_focal_spot: bool = True
         self.is_spherical: bool = False
         self.is_steerable: bool = False
+        self.is_element_annular: bool = False
+        self.is_element_flat: bool = False
         self.name: str | None = None
         self.num_elements: int | None = None
         self.old_tx_temp_dir: str = ''
@@ -328,14 +343,15 @@ class CustomTransducer:
         # Validation order matters: geometry and num_elements must be set before
         # downstream validators (e.g. _validate_elements) that depend on them.
         self._validate_name(tx_params)                                                                          # sets: self.name
-        self._validate_geometry(tx_params)                                                                      # sets: self.geometry_type, self.is_annular, ...
+        self._validate_geometry(tx_params)                                                                      # sets: self.geometry_type, self.is_annular_array, ...
         self._validate_frequencies(tx_params)                                                                   # sets: self.frequencies
-        self._validate_positive_param('aperture_size', (int, float), tx_params, unit="m")                       # sets: self.aperture_size
-        if self.is_flat:
+        if self.geometry_type != "custom_3D":
+            self._validate_positive_param('aperture_size', (int, float), tx_params, unit="m")                   # sets: self.aperture_size
+        if not self.has_focal_spot:
             # Flat geometries have no natural focus, so focal_length is not read from the yaml file
             self.focal_length = FLAT_FOCAL_LENGTH
             print(f"Transducer focal_length: {self.focal_length} m (fixed for {self.geometry_type})")
-        else:
+        elif self.geometry_type != "custom_3D":
             self._validate_positive_param('focal_length',  (int, float), tx_params, unit="m")                   # sets: self.focal_length
         if self.geometry_type != "simple_focused":
             self._validate_positive_param('num_elements',  int, tx_params)                                      # sets: self.num_elements
@@ -345,7 +361,8 @@ class CustomTransducer:
             self.num_elements = 1
         self._validate_coordinate_system(tx_params)                                                             # sets: self.coordinate_system, self.coordinate_vars
         self._validate_elements(tx_params)                                                                      # sets: self.elements
-        self._validate_annular(tx_params)                                                                       # sets: self.rings
+        self._validate_custom_3D(tx_params)                                                                     # sets: self.element_properties, self.element_normals, self.element_subsets, ...
+        self._validate_annular_array(tx_params)                                                                       # sets: self.rings
         self._validate_outplane_distances(tx_params)                                                            # sets: self.distance_tx_bottom_to_outplane, self.distance_outplane_to_focus
         self._validate_steering(tx_params)                                                                      # sets: self.xsteering_limits, self.ysteering_limits, self.zsteering_limits
         self._validate_mechanical_adjustment(tx_params)                                                         # sets: self.xy_mech_limits
@@ -411,7 +428,7 @@ class CustomTransducer:
         else:
             return val
     
-    def _validate_positive_param(self, key: str, expected_type: type | tuple[type, ...], tx_params: dict, allow_zero: bool = False, unit: str = "") -> None:
+    def _validate_positive_param(self, key: str, expected_type: type | tuple[type, ...], tx_params: dict, allow_zero: bool = False, unit: str = "", parent_key: str = ""):
         """
         Validates that a transducer parameter exists, is the correct type, and is positive.
 
@@ -421,6 +438,10 @@ class CustomTransducer:
             tx_params (dict): Raw transducer parameters loaded from yaml file.
             allow_zero (bool): If True, accepts values >= 0. If False, requires values > 0. Defaults to False.
             unit (str): Unit of parameter
+            parent_key (str): yaml key containing tx_params for nested parameters (e.g. 'element_properties'). Defaults to "" (top level).
+
+        Returns:
+            Validated parameter value, converted to float if expected_type is not int.
 
         Raises:
             ValueError: If the parameter is missing, not the expected type, or fails the
@@ -428,28 +449,31 @@ class CustomTransducer:
 
         Sets:
             self.<key> (expected_type): Validated parameter value, converted to float if
-                                        expected_type is not int.
+                                        expected_type is not int. Only for top level parameters (no parent_key).
         """
-        val = self._get_param(key, expected_type, tx_params)
+        val = self._get_param(key, expected_type, tx_params, parent_key=parent_key)
+        full_key = f"{parent_key}.{key}" if parent_key else key
         
         # Check value is positive
         if allow_zero and val < 0:
             raise YAMLParameterError(
-                f"{key} ({val} {unit}) must be >= 0 {unit}",
-                full_key=f"{key}"
+                f"{full_key} ({val} {unit}) must be >= 0 {unit}",
+                full_key=full_key
             )
         elif not allow_zero and val <= 0:
             raise YAMLParameterError(
-                f"{key} ({val} {unit}) must be > 0",
-                full_key=f"{key}"
+                f"{full_key} ({val} {unit}) must be > 0",
+                full_key=full_key
             )
         
         # Ensure value is float if that is expected type
         result = float(val) if expected_type is not int else val
         
         # Assign to self
-        setattr(self,key,result) # Equivalent to self.<key> = result
-        print(f"Transducer {key}: {result} {unit}")
+        if not parent_key:
+            setattr(self,key,result) # Equivalent to self.<key> = result
+        print(f"Transducer {full_key}: {result} {unit}")
+        return result
     
     def _validate_numeric_list_dict( self, param_dict: dict, num_elements: int | None = None, context_name: str = "parameter", allow_negative: bool = True) -> None:
         """
@@ -511,6 +535,29 @@ class CustomTransducer:
     # FIELD VALIDATORS
     # ---------------------------------------------------------------------
     
+    def _validate_inner_outer_diameters(self, inner_diameters: list, outer_diameters: list, inner_key: str, outer_key: str, parent_key: str) -> None:
+        """
+        Validates that each outer diameter is larger than its corresponding inner diameter (e.g. annular rings or elements).
+
+        Args:
+            inner_diameters (list): Inner diameters (m).
+            outer_diameters (list): Outer diameters (m), same length as inner_diameters.
+            inner_key (str): yaml key of the inner diameters, used in error messages.
+            outer_key (str): yaml key of the outer diameters, used in error messages.
+            parent_key (str): yaml key containing both, used in error messages.
+
+        Raises:
+            YAMLParameterError: If any outer diameter is not larger than its inner diameter.
+        """
+        indexed = len(inner_diameters) > 1
+        bad_entries = [f"{inner_key}{f'[{i}]' if indexed else ''} ({inner}) >= {outer_key}{f'[{i}]' if indexed else ''} ({outer})"
+                       for i, (inner, outer) in enumerate(zip(inner_diameters, outer_diameters)) if outer <= inner]
+        if bad_entries:
+            raise YAMLParameterError(
+                f"{parent_key}.{inner_key} must be smaller than the corresponding {outer_key}:\n{bad_entries}",
+                full_key=f"{parent_key}.{inner_key}"
+            )
+
     def _validate_name(self, tx_params: dict) -> None:
         """
         Validates the transducer name parameter.
@@ -560,8 +607,8 @@ class CustomTransducer:
         
         Sets:
             self.geometry_type (str): Validated transducer geometry_type
-            self.is_annular (bool): Boolean indicating geometry is of annular variation
-            self.is_flat (bool): Boolean indicating geometry is flat
+            self.is_annular_array (bool): Boolean indicating the array elements are concentric rings
+            self.has_focal_spot (bool): Boolean indicating the geometry has a fixed focal spot the device is positioned relative to
             self.is_spherical (bool): Boolean indicating geometry is spherical
             self.is_steerable (bool): Boolean indicating if geometry type allows electronic steering of focus
             self.steering_axes (tuple): Tuple indicating axes which have steering capabilities
@@ -584,9 +631,14 @@ class CustomTransducer:
             self.is_steerable = True
             self.steering_axes = tx_steering_axes
             
-        self.is_annular = TX_GEOMETRIES[tx_geometry_type]['annular']
-        self.is_flat = TX_GEOMETRIES[tx_geometry_type]['flat']
+        self.is_annular_array = TX_GEOMETRIES[tx_geometry_type]['annular_array']
+        self.has_focal_spot = TX_GEOMETRIES[tx_geometry_type]['focal_spot']
         self.is_spherical = TX_GEOMETRIES[tx_geometry_type]['spherical']
+        
+        if self.geometry_type == "custom_3D":
+            if isinstance(tx_params.get('element_properties'), dict) and isinstance(tx_params['element_properties'].get('type'), str):
+                self.is_element_annular = "annular" in tx_params['element_properties']['type']
+                self.is_element_flat = any(word in tx_params['element_properties']['type'] for word in ["square","flat"])
     
     def _validate_frequencies(self, tx_params: dict) -> None:
         """
@@ -644,15 +696,15 @@ class CustomTransducer:
             self.coordinate_system (str): Validated transducer element coordinate system
             self.coordinate_vars (list): List of dimension variable names (x,y,z for cartesian or r,theta,phi for spherical)
         """
-        # Geometries other than focused array have a fixed coordinate system — no user input needed
-        if self.geometry_type != "focused_array":
+        # Geometries other than focused array and custom 3D have a fixed coordinate system — no user input needed
+        if self.geometry_type not in ["focused_array", "custom_3D"]:
             self.coordinate_system = TX_GEOMETRIES[self.geometry_type]['coordinate_system']
             self.coordinate_vars = COORD_VARS[self.coordinate_system]
             print(f"Transducer Coordinate System: {self.coordinate_system}")
             print(f"Transducer Coordinate Variables: {self.coordinate_vars}")
             return
         
-        # Spherical geometries allow user to choose coordinate system
+        # Spherical or custom geometries allow user to choose coordinate system
         tx_coordinate_system = self._get_param('element_coordinate_system', str, tx_params)
         
         # Validate user specified coordinate system
@@ -711,7 +763,118 @@ class CustomTransducer:
         for dim_key,dim_values in self.elements.items():
             logger.debug(f"Transducer Element {dim_key} Values:\n{dim_values}")
     
-    def _validate_annular(self, tx_params: dict) -> None:
+    def _validate_element_subsets(self, tx_params: dict) -> None:
+        """
+        Validates the optional element subsets of a multi-element transducer, the subsets of elements
+        that can be selected in BabelBrain as [first, last] element index. Requires self.num_elements.
+
+        Args:
+            tx_params (dict): Raw transducer parameters loaded from yaml file.
+
+        Raises:
+            YAMLParameterError: If element_subsets is not a dict, a subset is not a [first, last] list of ints
+                                with first <= last, is named Total, or has indices outside [0, num_elements - 1].
+
+        Sets:
+            self.element_subsets (dict): {name: [first, last]} element index ranges, {} if not supplied.
+        """
+        self.element_subsets = self._get_param('element_subsets', dict, tx_params, optional=True) or {}
+        for subset_name, subset_limits in self.element_subsets.items():
+            _ = self._get_param(subset_name, list, self.element_subsets, parent_key='element_subsets', list_type=int)
+            self._validate_limits(subset_limits, f'element_subsets.{subset_name}')
+            if subset_name == 'Total' or subset_limits[0] < 0 or subset_limits[1] >= self.num_elements:
+                raise YAMLParameterError(f"element_subsets.{subset_name} cannot be named Total and its indices must be within [0, {self.num_elements - 1}]", full_key=f'element_subsets.{subset_name}')
+
+    def _validate_custom_3D(self, tx_params: dict) -> None:
+        """
+        Validates the custom_3D element_properties (type and dimensions), normals and optional element_subsets
+        and distance_backplane_to_focus parameters.
+        Elements are relative to the focal spot (origin), with the transducer at z > 0 emitting towards -z.
+
+        Sets:
+            self.element_properties, self.element_normals, self.element_subsets, self.element_size,
+            self.focal_length (origin to device back plane, distance_backplane_to_focus) and self.aperture_size
+        """
+        if self.geometry_type != "custom_3D":
+            return
+
+        # Cartesian positions for the checks below, spherical elements (r, theta (deg) from +z, phi (deg) from +x) are kept as given
+        if self.coordinate_system == 'spherical':
+            positions = spherical_to_cart(np.column_stack((self.elements['R'], np.deg2rad(self.elements['Theta']), np.deg2rad(self.elements['Phi']))))
+        else:
+            positions = np.column_stack((self.elements['X'], self.elements['Y'], self.elements['Z']))
+        if np.any(positions[:, 2] <= 0):
+            raise YAMLParameterError("All elements must be on the transducer side of the focal spot (z > 0)", full_key='elements')
+
+        # Check valid element type
+        tx_properties = self._get_param('element_properties', dict, tx_params)
+        element_type = self._get_param('type', str, tx_properties, parent_key='element_properties')
+        if element_type not in CUSTOM_3D_ELEMENT_PROPERTIES:
+            raise YAMLParameterError(f"element_properties.type must be one of: {', '.join(CUSTOM_3D_ELEMENT_PROPERTIES)}", full_key='element_properties.type')
+
+        # Flag invalid keys for element type
+        unused_keys = [key for key in tx_properties if key not in ('type', *CUSTOM_3D_ELEMENT_PROPERTIES[element_type])]
+        if unused_keys:
+            raise YAMLParameterError(f"element_properties.{unused_keys[0]} is not used by {element_type} elements, which take: {', '.join(CUSTOM_3D_ELEMENT_PROPERTIES[element_type])}", full_key=f'element_properties.{unused_keys[0]}')
+
+        # Check that property values (e.g. focal length, diameters, etc.) are not negative
+        self.element_properties = {'type': element_type}
+        for key in CUSTOM_3D_ELEMENT_PROPERTIES[element_type]:
+            self.element_properties[key] = self._validate_positive_param(key, (int, float), tx_properties, allow_zero=(key == 'inner_diameter'), unit="m", parent_key='element_properties')
+
+        # Validate annular element supplied diameters 
+        if 'inner_diameter' in tx_properties:
+            self._validate_inner_outer_diameters([tx_properties['inner_diameter']], [tx_properties['outer_diameter']], 'inner_diameter', 'outer_diameter', 'element_properties')
+        
+        # Check a curved element's aperture radius does not exceed its focal length
+        if tx_properties.get('focal_length', np.inf) < tx_properties.get('outer_diameter', 0) / 2:
+            raise YAMLParameterError("element_properties.focal_length must be greater than outer_diameter/2", full_key='element_properties.focal_length')
+        
+        # Assign missing element properties
+        if element_type == 'annular_flat':
+            self.element_properties['focal_length'] = FLAT_FOCAL_LENGTH # flat elements have no natural focus
+        self.element_size = self.element_properties.get('outer_diameter', self.element_properties.get('width'))
+
+        # Validate element normals
+        # Normals follow element_coordinate_system: x, y, z or, for spherical, directions theta (deg) from +z and phi (deg) from +x
+        tx_normals = self._get_param('normals', dict, tx_params)
+        normal_vars = ('theta', 'phi') if self.coordinate_system == 'spherical' else ('x', 'y', 'z')
+        for dim_var in normal_vars:
+            _ = self._get_param(dim_var, list, tx_normals, parent_key='normals', list_type=(int,float))
+        self._validate_numeric_list_dict(tx_normals, self.num_elements, 'normals')
+        # Convert normals to cartesian for below check
+        if self.coordinate_system == 'spherical':
+            normals = spherical_to_cart(np.column_stack((np.ones(self.num_elements), np.deg2rad(tx_normals['theta']), np.deg2rad(tx_normals['phi']))))
+        else:
+            normals = np.column_stack((tx_normals['x'], tx_normals['y'], tx_normals['z'])).astype(float)
+        if np.any(normals[:, 2] >= 0):
+            raise YAMLParameterError(f"All element normals must point towards the focal spot side ({'normals.theta > 90 deg' if self.coordinate_system == 'spherical' else 'normals.z < 0'})", full_key=f'normals.{normal_vars[0] if self.coordinate_system == "spherical" else "z"}')
+        
+        # Assign normals to class vars
+        normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+        if self.coordinate_system == 'spherical':
+            self.element_normals = {'Theta': [float(v) for v in tx_normals['theta']], 'Phi': [float(v) for v in tx_normals['phi']]}
+        else:
+            self.element_normals = {'X': normals[:, 0].tolist(), 'Y': normals[:, 1].tolist(), 'Z': normals[:, 2].tolist()}
+
+        # Validate element subsets
+        self._validate_element_subsets(tx_params)
+
+        # Distance from the focal spot to the closest element edge, from the meshed element surfaces (placed at -z)
+        self.closest_element_distance = -float(generate_array_3d_tx(max(self.frequencies), positions, normals, self.num_elements, dict(self.element_properties), ppw_surface=4)['VertDisplay'][:, 2].max())
+        furthest_element_distance = float(positions[:, 2].max())
+
+        # Device back plane, perpendicular to the beam axis and behind every element centre, defaults to the furthest element centre
+        distance_backplane_to_focus = self._get_param('distance_backplane_to_focus', (int, float), tx_params, optional=True)
+        if distance_backplane_to_focus is not None and distance_backplane_to_focus < furthest_element_distance:
+            raise YAMLParameterError(f"furthest element centre ({furthest_element_distance:.4g} m) is farther than supplied distance_backplane_to_focus ({distance_backplane_to_focus} m)", full_key='distance_backplane_to_focus')
+        self.focal_length = float(distance_backplane_to_focus) if distance_backplane_to_focus is not None else furthest_element_distance
+        self.aperture_size = float(2*np.linalg.norm(positions[:, :2], axis=1).max() + self.element_size)
+        if self.aperture_size / 2 >= self.focal_length:
+            raise YAMLParameterError(f"Transducer radius ({self.aperture_size/2:.4g} m) must be smaller than the distance from the focal spot to the device back plane ({self.focal_length:.4g} m)", full_key='elements')
+        print(f"Transducer focal_length: {self.focal_length} m, aperture_size: {self.aperture_size} m, element subsets: {self.element_subsets}")
+
+    def _validate_annular_array(self, tx_params: dict) -> None:
         """
         Validates the transducer annular parameter.
         
@@ -725,7 +888,7 @@ class CustomTransducer:
         Sets:
             self.rings (dict): Validated transducer ring diameters.
         """
-        if not self.is_annular:
+        if not self.is_annular_array:
             return
         
         tx_rings = self._get_param('annular', dict, tx_params)
@@ -735,15 +898,7 @@ class CustomTransducer:
         self._validate_numeric_list_dict(tx_rings,self.num_elements,'annular',allow_negative=False)
         
         # Check outer ring is always bigger than inner ring
-        bad_entries = []
-        for i, (inner, outer) in enumerate(zip(inner_diameters, outer_diameters)):
-            if outer <= inner:
-                bad_entries.append(f"inner_ring_diameters[{i}] ({inner}) > outer_ring_diameters[{i}] ({outer})")
-        if bad_entries:
-            raise YAMLParameterError(
-                f"inner_ring_diameters cannot be bigger than corresponding outer_ring_diameter:\n{bad_entries}",
-                full_key='annular'
-            )
+        self._validate_inner_outer_diameters(inner_diameters, outer_diameters, 'inner_ring_diameters', 'outer_ring_diameters', 'annular')
             
         # Rename keys
         tx_rings_new["inner_diameters"] = inner_diameters
@@ -788,7 +943,7 @@ class CustomTransducer:
         tx_distance_outplane_to_focus = self._get_param('distance_outplane_to_focus', (int, float), tx_params, optional=True)
         
         # Flat geometries have no focal spot, so there is no distance_outplane_to_focus
-        if self.is_flat:
+        if not self.has_focal_spot:
             if tx_distance_outplane_to_focus is not None:
                 raise YAMLParameterError(
                     f"distance_outplane_to_focus cannot be specified for {self.geometry_type} (no focal spot), specify distance_tx_bottom_to_outplane instead",
@@ -852,6 +1007,8 @@ class CustomTransducer:
         Raises:
             ValueError: If the transducer surface extends beyond a hemisphere of radius focal_length.
         """
+        if self.geometry_type == 'custom_3D': # rim is the element edge closest to the focal spot
+            return self.focal_length - self.closest_element_distance
         if self.geometry_type == 'focused_array':
             # Polar angle of each element centre, measured from the apex
             if self.coordinate_system == 'spherical':
@@ -926,7 +1083,7 @@ class CustomTransducer:
         self._validate_numeric_list_dict(tx_steering,2,'steering')
         
         # Flat geometries have no natural focus, z steering limits are absolute focal depths from the array plane
-        if self.is_flat:
+        if not self.has_focal_spot:
             if tx_zsteering[0] <= 0:
                 raise YAMLParameterError(
                     f"Z minimum steering limit ({tx_zsteering[0]}) must be > 0, {self.geometry_type} z steering limits are focal depths measured from the array plane",
@@ -1050,7 +1207,7 @@ class CustomTransducer:
 
                 # Determine number of points to measure (in mm)
                 if self.zsteering_limits:
-                    if self.is_flat:
+                    if not self.has_focal_spot:
                         # Limits are already absolute focal depths
                         start = self.zsteering_limits[0] * 1e3
                         stop = self.zsteering_limits[1] * 1e3
@@ -1217,7 +1374,7 @@ class CustomTransducer:
             alternative_tissue_warning_value = "None"
             
         if "z" in self.steering_axes:
-            if self.geometry_type in ["flat_array_2D","focused_array"]:
+            if self.geometry_type in ["flat_array_2D","focused_array","custom_3D"]:
                 steering_z_name = "ZSteering"
             else:
                 steering_z_name = "TPODistance"
@@ -1242,7 +1399,7 @@ class CustomTransducer:
             multifocal=multifocal,
             refocusing=refocusing,
             distance_outplane_to_focus=self.geometry_type == "simple_focused",
-            distance_cone_to_focus=self.geometry_type == "focused_array",
+            distance_cone_to_focus={"focused_array": "Cone", "custom_3D": "Outplane"}.get(self.geometry_type),
             steering_x="x" in self.steering_axes,
             steering_y="y" in self.steering_axes,
             steering_z="z" in self.steering_axes,
@@ -1251,7 +1408,8 @@ class CustomTransducer:
             xy_mech=xy_mech,
             skin_distance=skin_distance,
             z_mechanic=z_mechanic,
-            alternative_tissue_warning_value=alternative_tissue_warning_value
+            alternative_tissue_warning_value=alternative_tissue_warning_value,
+            tx_sets=["Total", *self.element_subsets] if self.element_subsets else None
         )
         
         # Create Tx Form File
@@ -1290,7 +1448,7 @@ class CustomTransducer:
         transducer_config['USFrequencies'] = transducer_config.pop('frequencies')
         transducer_config['TxDiam'] = transducer_config.pop('aperture_size')
         distance_outplane_to_focus = transducer_config.pop('distance_outplane_to_focus')
-        if self.is_annular:
+        if self.is_annular_array:
             rings = transducer_config.pop('rings')
             transducer_config['InDiameters'] = rings['inner_diameters']
             transducer_config['OutDiameters'] = rings['outer_diameters']
@@ -1305,15 +1463,15 @@ class CustomTransducer:
             transducer_config['DefaultZSteering'] = float(np.mean(transducer_config['zsteering_limits']))
         
         # Geometry specific values
-        if self.geometry_type == 'focused_array':
+        if self.geometry_type in ['focused_array','custom_3D']:
             transducer_config['FocalLength'] = transducer_config.pop('focal_length')
             transducer_config['MinimalDistanceConeToFocus'] = 0.0 # m
             transducer_config['MaximalDistanceConeToFocus'] = self.focal_length - self._get_max_element_height()
-            transducer_config['DefaultDistanceConeToFocus'] = distance_outplane_to_focus
+            transducer_config['DefaultDistanceConeToFocus'] = min(distance_outplane_to_focus, 25e-3) if self.geometry_type == 'custom_3D' else distance_outplane_to_focus # m, custom_3D starts near a typical skin to target distance, its rim on the skin needs a very large domain
         else:
             transducer_config['MaxDistanceToSkin'] = 50 # mm
             transducer_config['MaxNegativeDistance'] = 10   # mm
-            if not self.is_flat:
+            if self.has_focal_spot:
                 transducer_config['NaturalOutPlaneDistance'] = distance_outplane_to_focus
             
             if self.geometry_type == 'focused_annular_array':
@@ -1328,7 +1486,7 @@ class CustomTransducer:
                 transducer_config['MaximalTPODistance'] = self.zsteering_limits[-1]  # m
 
         # Flat geometries use a fixed nominal focal length that must not be exposed as FocalLength (see above)
-        if self.is_flat:
+        if not self.has_focal_spot:
             transducer_config.pop('focal_length')
 
         # Remaining keys follow the PascalCase convention used in default.yaml
