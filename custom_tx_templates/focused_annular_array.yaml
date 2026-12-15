@@ -1,6 +1,6 @@
 # =============================================================================
 # BabelBrain custom transducer template: focused_annular_array
-# Template Version: 1.0
+# Template Version: 1.1
 #
 # Concentric rings on a spherical cap sharing one geometric focus, steered along the
 # beam (z) axis only. Rings are centred on the z axis; +z points from the transducer

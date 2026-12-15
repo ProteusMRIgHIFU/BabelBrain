@@ -1,6 +1,6 @@
 # =============================================================================
 # BabelBrain custom transducer template: custom_3D
-# Template Version: 1.0
+# Template Version: 1.1
 #
 # Circular elements on a spherical cap, each aimed at the geometric focus,
 # steerable in x, y and z.

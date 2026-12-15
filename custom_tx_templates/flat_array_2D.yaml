@@ -1,6 +1,6 @@
 # =============================================================================
 # BabelBrain custom transducer template: flat_array_2D
-# Template Version: 1.0
+# Template Version: 1.1
 #
 # Square elements in a single flat plane, steerable in x, y and z.
 # Coordinate origin: centre of the array, in the plane of the element faces.
