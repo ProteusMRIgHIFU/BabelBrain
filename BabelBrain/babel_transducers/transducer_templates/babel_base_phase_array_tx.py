@@ -523,6 +523,11 @@ class RunAcousticSim(QObject):
         kargs['num_elements'] = self._mainApp.AcSim.Config['NumElements']
         kargs['element_size'] = self._mainApp.AcSim.Config['ElementSize']
         kargs['coordinate_system'] = self._mainApp.AcSim.Config.get('CoordinateSystem','cartesian')
+        if self._mainApp.Config['TxType'] == 'custom_3D':
+            kargs['element_normals'] = self._mainApp.AcSim.Config['ElementNormals']
+            kargs['element_properties'] = self._mainApp.AcSim.Config['ElementProperties']
+            kargs['element_subsets'] = self._mainApp.AcSim.Config['ElementSubsets']
+            kargs['TxSet'] = self._mainApp.AcSim.Widget.SelTxSetDropDown.currentText() if hasattr(self._mainApp.AcSim.Widget,'SelTxSetDropDown') else 'Total'
         kargs['Aperture'] = self._mainApp.AcSim.Config['TxDiam']
         kargs['FocalLength'] = self._mainApp.AcSim.Config['FocalLength']
         kargs['COMPUTING_BACKEND']=COMPUTING_BACKEND

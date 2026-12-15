@@ -1554,6 +1554,7 @@ class CustomTransducer:
             focal_spot=focal_spot,
             focal_spot_label=focal_spot_label,
             outplane_z=outplane_z,
+            element_subsets=self.element_subsets,
             parent=None,
         )
 
@@ -1581,7 +1582,7 @@ class CustomTransducer:
         """
         focal_spot = focal_spot_label = None
         
-        if self.is_flat:
+        if not self.has_focal_spot:
             outplane_z = self.distance_tx_bottom_to_outplane # rings are placed at z = 0
         else:
             focal_spot = np.array([0.0, 0.0, self.focal_length])
@@ -1593,7 +1594,7 @@ class CustomTransducer:
     def _get_rayleigh_domain_depth(self) -> float:
         """Returns the depth (m) of the Rayleigh simulation domain, ensuring flat geometry focal depths are included."""
         # Flat geometries have a nominal (very large) focal length, so size the domain from the z steering limits instead
-        if self.is_flat:
+        if not self.has_focal_spot:
             return self.zsteering_limits[1]*1.25
         return self.focal_length*2
     
@@ -1611,16 +1612,19 @@ class CustomTransducer:
             args['ZSteering'] = 0.0
         if len(self.steering_axes) == 3:
             args['RotationZ'] = 0.0
-        if self.geometry_type in ['focused_array']:
+        if self.geometry_type in ['focused_array','custom_3D']:
             args['DistanceConeToFocus'] = self.distance_outplane_to_focus
             args['coordinate_system'] = self.coordinate_system
-        if self.geometry_type in ['focused_array','flat_array_2D']:
+        if self.geometry_type in ['focused_array','flat_array_2D','custom_3D']:
             args['elements'] = self.elements
             args['num_elements'] = self.num_elements
             args['element_size'] = self.element_size
+        if self.geometry_type == 'custom_3D':
+            args['element_normals'] = self.element_normals
+            args['element_properties'] = self.element_properties
         if self.geometry_type == 'flat_array_2D':
             args['distance_tx_bottom_to_outplane'] = self.distance_tx_bottom_to_outplane # integration offsets elements by this dead space
-        if self.is_annular:
+        if self.is_annular_array:
             args['InDiameters'] = np.array(self.rings['inner_diameters'])
             args['OutDiameters'] = np.array(self.rings['outer_diameters'])
             
@@ -1658,8 +1662,8 @@ class CustomTransducer:
         u0=((np.ones((sim_conditions._Tx['center'].shape[0],1),np.float32)+ 1j*np.zeros((sim_conditions._Tx['center'].shape[0],1),np.float32))*sim_conditions._SourceAmpPa).astype(np.complex64) # GPU kernel expects complex64
         
         # Flat 2D arrays have no natural focus, so phase elements to focus at the default z steering depth
-        if self.geometry_type == 'flat_array_2D':
-            focal_depth = float(np.mean(self.zsteering_limits))
+        if self.geometry_type in ['flat_array_2D','custom_3D']:
+            focal_depth = self.focal_length if self.geometry_type == 'custom_3D' else float(np.mean(self.zsteering_limits))
             ds = np.ones((1)) * spatial_step**2
             u0_focal = np.ones((1), np.complex64)
             center = np.array([[0.0, 0.0, focal_depth]], np.float32)
@@ -1851,16 +1855,19 @@ class CustomTransducer:
             args['ZSteering'] = 0.0 # focal_dist/1e3 - self.focal_length
         if len(self.steering_axes) == 3:
             args['RotationZ'] = 0.0
-        if self.geometry_type in ['focused_array']:
+        if self.geometry_type in ['focused_array','custom_3D']:
             args['DistanceConeToFocus'] = self.focal_length # - self.distance_outplane_to_focus
             args['coordinate_system'] = self.coordinate_system
-        if self.geometry_type in ['focused_array','flat_array_2D']:
+        if self.geometry_type in ['focused_array','flat_array_2D','custom_3D']:
             args['elements'] = self.elements
             args['num_elements'] = self.num_elements
             args['element_size'] = self.element_size
+        if self.geometry_type == 'custom_3D':
+            args['element_normals'] = self.element_normals
+            args['element_properties'] = self.element_properties
         if self.geometry_type == 'flat_array_2D':
             args['distance_tx_bottom_to_outplane'] = self.distance_tx_bottom_to_outplane # integration offsets elements by this dead space
-        if self.is_annular:
+        if self.is_annular_array:
             args['InDiameters'] = np.array(self.rings['inner_diameters'])
             args['OutDiameters'] = np.array(self.rings['outer_diameters'])
 
@@ -1932,10 +1939,10 @@ class CustomTransducer:
             sweep_args['mode'] = MODE_ANNULAR
             sweep_args['n_subs'] = np.array(
                 [sim_conditions._Tx['elemdims'][n][0] for n in range(sim_conditions._Tx['NumberElems'])])
-        elif self.geometry_type in ['focused_array','flat_array_2D']:
+        elif self.geometry_type in ['focused_array','flat_array_2D','custom_3D']:
             sweep_args['mode'] = MODE_ARRAY
             sweep_args['n_subs'] = np.full(sim_conditions._Tx['NumberElems'], sim_conditions._Tx['elemdims'])
-            sweep_args['steer'] = np.array([not np.isclose(t, self.focal_length) for t in new_targets])
+            sweep_args['steer'] = np.array([self.geometry_type == 'custom_3D' or not np.isclose(t, self.focal_length) for t in new_targets])
             sweep_args['elemcenter'] = sim_conditions._Tx['elemcenter'].astype(np.float32)
             sweep_args['focal_ds'] = np.float32(sim_conditions._SpatialStep**2)
         else:  # 'simple_focused'

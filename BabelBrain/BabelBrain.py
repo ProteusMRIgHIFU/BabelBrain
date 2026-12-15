@@ -1286,7 +1286,7 @@ class BabelBrain(QWidget):
             CurrentMechanicalZ=0.0
                         
 
-            if self.Config['TxType'] in ['flat_array_2D','focused_array']:
+            if self.Config['TxType'] in ['flat_array_2D','focused_array','custom_3D']:
                 InitCorrecX=np.round(prevSteering[2],1) #we emulate the rounding in the controls
                 InitCorrecY=np.round(prevSteering[1],1)
                 if self.Config['TxType'] == 'flat_array_2D':
@@ -1405,12 +1405,12 @@ class BabelBrain(QWidget):
             LocTraj = LocaliteTargeting.from_file(self.Config['Mat4Trajectory'])
             Steering=LocTraj[self._TrajectoryNumber].steering
             AcWidget=self.AcSim._Widgets[self._TrajectoryNumber]
-            if self.Config['TxType'] in ['focused_array','flat_array_2D']:
+            if self.Config['TxType'] in ['focused_array','flat_array_2D','custom_3D']:
                 AcWidget.XSteeringSpinBox.setValue(-Steering[2])
                 AcWidget.YSteeringSpinBox.setValue(-Steering[1])
                 AcWidget.XMechanicSpinBox.setValue(Steering[2])
                 AcWidget.YMechanicSpinBox.setValue(Steering[1])
-            if self.Config['TxType'] in ['focused_array','flat_array_2D','focused_annular_array']:
+            if self.Config['TxType'] in ['focused_array','flat_array_2D','custom_3D','focused_annular_array']:
                 if self.Config['TxType'] == 'focused_annular_array':
                     AcWidget.TPODistanceSpinBox.setValue(Steering[0]) #TODO: Need to verify with Localite if for CTX type devices this is relative to the natural focus or the outplane - for the time being, we are assuming it is relative to the out plane
                 else:

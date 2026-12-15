@@ -46,6 +46,11 @@ class {{ tx_name }}Form(TxPanelBase):
         lay.addLayout(form_row(self.MultifocusLabel, self.SelCombinationDropDown))
         {% endif -%}
         {% endif -%}
+        {%- if tx_sets %}
+        self.TxSetLabel = make_label("Tx Elements Set", name="TxSetLabel")
+        self.SelTxSetDropDown = make_combo("SelTxSetDropDown", items={{ tx_sets }})
+        lay.addLayout(form_row(self.TxSetLabel, self.SelTxSetDropDown))
+        {% endif -%}
 
         {# FOCAL LENGTH CONTROL #}
         {%- if focal_length_adjustable %}
@@ -109,7 +114,7 @@ class {{ tx_name }}Form(TxPanelBase):
         self.DistanceConeToFocusSpinBox = make_dspin(
             "DistanceConeToFocusSpinBox", minimum=-5.0, maximum=5.0
         )
-        lay.addLayout(form_row("Distance Cone to Focus (mm)", self.DistanceConeToFocusSpinBox))
+        lay.addLayout(form_row("Distance {{ distance_cone_to_focus }} to Focus (mm)", self.DistanceConeToFocusSpinBox))
         
         {% endif -%}
 
