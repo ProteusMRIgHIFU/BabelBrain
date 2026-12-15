@@ -1467,7 +1467,7 @@ class CustomTransducer:
             transducer_config['FocalLength'] = transducer_config.pop('focal_length')
             transducer_config['MinimalDistanceConeToFocus'] = 0.0 # m
             transducer_config['MaximalDistanceConeToFocus'] = self.focal_length - self._get_max_element_height()
-            transducer_config['DefaultDistanceConeToFocus'] = min(distance_outplane_to_focus, 25e-3) if self.geometry_type == 'custom_3D' else distance_outplane_to_focus # m, custom_3D starts near a typical skin to target distance, its rim on the skin needs a very large domain
+            transducer_config['DefaultDistanceConeToFocus'] = distance_outplane_to_focus 
         else:
             transducer_config['MaxDistanceToSkin'] = 50 # mm
             transducer_config['MaxNegativeDistance'] = 10   # mm
