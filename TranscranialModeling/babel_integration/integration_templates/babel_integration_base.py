@@ -659,7 +659,7 @@ class BabelFTD_Simulations_BASE(object):
             nii=nibabel.Nifti1Image(RayleighWater[::ss,::ss,::ss].astype(np.float32),affine=affine)
             SaveNiftiEnforcedISO(nii,FILENAMESWater['FullElasticSolution__'])
             nii=nibabel.Nifti1Image(RayleighWaterPhase[::ss,::ss,::ss].astype(np.float32),affine=affine)
-            SaveNiftiEnforcedISO(nii,FILENAMESWater['FullElasticSolution__'])
+            SaveNiftiEnforcedISO(nii,FILENAMESWater['FullElasticSolutionPhase__'])
 
         nii=nibabel.Nifti1Image(FullSolutionPressure[mx[0]:mx[-1],my[0]:my[-1],mz[0]:mz[-1]].astype(np.float32),affine=affineSub)
         SaveNiftiEnforcedISO(nii,FILENAMES['FullElasticSolution_Sub__'])
