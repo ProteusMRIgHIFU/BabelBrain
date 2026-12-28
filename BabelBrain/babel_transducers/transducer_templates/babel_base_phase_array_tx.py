@@ -13,8 +13,9 @@ from BabelViscoFDTD.H5pySimple import ReadFromH5pyStream
 from matplotlib.figure import Figure
 from PySide6.QtCore import Signal, Slot, QObject
 from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+from babel_transducers.transducer_templates.babel_base_tx import BabelBaseTx, AddTxSet, RestoreTxSet
 from Localization import TR
-from babel_transducers.transducer_templates.babel_base_tx import BabelBaseTx
 from CalculateFieldProcess import CalculateFieldProcess
 from GUIComponents.ScrollBars import ScrollBars as WidgetScrollBars
 
@@ -245,6 +246,7 @@ class BabelBasePhaseArray(BabelBaseTx):
 
         if ret == QMessageBox.Yes:
             return True
+        RestoreTxSet(self.Widget,Skull)
         self.Widget.XSteeringSpinBox.setValue(XSteering*1e3)
         self.Widget.YSteeringSpinBox.setValue(YSteering*1e3)
         self.Widget.ZSteeringSpinBox.setValue(ZSteering*1e3)
@@ -523,6 +525,10 @@ class RunAcousticSim(QObject):
         kargs['num_elements'] = self._mainApp.AcSim.Config['NumElements']
         kargs['element_size'] = self._mainApp.AcSim.Config['ElementSize']
         kargs['coordinate_system'] = self._mainApp.AcSim.Config.get('CoordinateSystem','cartesian')
+        if self._mainApp.Config['TxType'] == 'custom_3D':
+            kargs['element_normals'] = self._mainApp.AcSim.Config['ElementNormals']
+            kargs['element_properties'] = self._mainApp.AcSim.Config['ElementProperties']
+        AddTxSet(self._mainApp,kargs)
         kargs['Aperture'] = self._mainApp.AcSim.Config['TxDiam']
         kargs['FocalLength'] = self._mainApp.AcSim.Config['FocalLength']
         kargs['COMPUTING_BACKEND']=COMPUTING_BACKEND

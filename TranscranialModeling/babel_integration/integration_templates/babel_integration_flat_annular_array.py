@@ -72,8 +72,8 @@ class BabelFTD_Simulations(BabelFTD_Simulations_BASE):
         return self._SimConditionsClass(
             ZSteering=self._ZSteering,
             Aperture=self._Aperture,
-            InDiameters=self._InDiameters,
-            OutDiameters=self._OutDiameters,
+            InDiameters=self.SelectTxSet(self._InDiameters),
+            OutDiameters=self.SelectTxSet(self._OutDiameters),
             FocalLength=0.0,
             **kargs,
         )

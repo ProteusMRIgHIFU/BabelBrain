@@ -15,12 +15,6 @@ from TranscranialModeling.babel_integration.integration_templates import (
 )
 from TranscranialModeling.babel_integration.integration_templates.babel_integration_base import Material
 
-# Sector1 = first 128 elements, Sector2 = last 128 elements
-TheraPhas_SUBSETS = {
-    "Sector1": np.arange(0, 128),
-    "Sector2": np.arange(128, 256),
-}
-
 def DeviceFrameSteering(XSteering, YSteering, flip_y=False):
     """Map GUI electronic steering into TheraPhas simulation-domain axes.
 
@@ -35,8 +29,7 @@ def DeviceFrameSteering(XSteering, YSteering, flip_y=False):
     return XSteering, YSteering
 
 class RUN_SIM(babel_integration_flat_array_2D.RUN_SIM):
-    def RunCases(self, TxSet="Total", bFlipSteeringY=False, **kargs):
-        self._TxSet = TxSet
+    def RunCases(self, bFlipSteeringY=False, **kargs):
         self._bFlipSteeringY = bFlipSteeringY
         return super().RunCases(**kargs)
 
@@ -47,15 +40,13 @@ class RUN_SIM(babel_integration_flat_array_2D.RUN_SIM):
             ZSteering=self._ZSteering,
             RotationZ=self._RotationZ,
             Aperture=self._Aperture,
-            TxSet=self._TxSet,
             bFlipSteeringY=self._bFlipSteeringY,
             **kargs,
         )
 
 
 class BabelFTD_Simulations(babel_integration_flat_array_2D.BabelFTD_Simulations):
-    def __init__(self, TxSet="Total", bFlipSteeringY=False, **kargs):
-        self._TxSet = TxSet
+    def __init__(self, bFlipSteeringY=False, **kargs):
         self._bFlipSteeringY = bFlipSteeringY
         super().__init__(**kargs)
 
@@ -67,18 +58,14 @@ class BabelFTD_Simulations(babel_integration_flat_array_2D.BabelFTD_Simulations)
             RotationZ=self._RotationZ,
             FocalLength=0.0,
             Aperture=self._Aperture,
-            elements=self._elements,
-            num_elements=self._num_elements,
+            elements=self.SelectTxSet(self._elements),
+            num_elements=len(self.SelectTxSet(range(self._num_elements))),
             element_size=self._element_size,
             distance_tx_bottom_to_outplane=self._distance_tx_bottom_to_outplane,
-            TxSet=self._TxSet,
             bFlipSteeringY=self._bFlipSteeringY,
             **kargs,
         )
 
-    def AddSaveDataSim(self, DataForSim):
-        super().AddSaveDataSim(DataForSim)
-        DataForSim["TxSet"] = self._TxSet
 
 
 class SimulationConditions(babel_integration_flat_array_2D.SimulationConditions):
@@ -86,14 +73,11 @@ class SimulationConditions(babel_integration_flat_array_2D.SimulationConditions)
     Class implementing the low level interface to prepare the details of the simulation conditions and execute the simulation
     """
 
-    def __init__(self, TxSet="Total", bFlipSteeringY=False, **kargs):
+    def __init__(self, bFlipSteeringY=False, **kargs):
         super().__init__(**kargs)
-        self._TxSet = TxSet
         self._bFlipSteeringY = bFlipSteeringY
 
     def GenTx(self):
-        indices = TheraPhas_SUBSETS.get(self._TxSet)  # None when TxSet == 'Total'
-        
         # TheraPhas specific z rotation
         phi = np.deg2rad(self._RotationZ)
         rotation_matrix_z = np.array([
@@ -103,7 +87,7 @@ class SimulationConditions(babel_integration_flat_array_2D.SimulationConditions)
         ])
         self._RotationZ = rotation_matrix_z
         
-        return super().GenTx(subset_indices=indices)
+        return super().GenTx()
 
     def CalculateRayleighFieldsForward(self, deviceName="6800"):
         print("Precalculating Rayleigh-based field as input for FDTD...")

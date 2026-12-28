@@ -92,8 +92,8 @@ class BabelFTD_Simulations(BabelFTD_Simulations_BASE):
             RotationZ=self._RotationZ,
             FocalLength=0.0,
             Aperture=self._Aperture,  # m, aperture of the Tx, used tof calculated cross section area entering the domain
-            elements=self._elements,
-            num_elements=self._num_elements,
+            elements=self.SelectTxSet(self._elements),
+            num_elements=len(self.SelectTxSet(range(self._num_elements))),
             element_size=self._element_size,
             distance_tx_bottom_to_outplane=self._distance_tx_bottom_to_outplane,
             **kargs,
@@ -197,20 +197,15 @@ class SimulationConditions(SimulationConditionsBASE):
         self._Aperture = Aperture
         self._zdistance = -distance_tx_bottom_to_outplane
 
-    def GenTx(self, subset_indices=None, PPWSurface=None):
+    def GenTx(self, PPWSurface=None):
         if PPWSurface is None:
             PPWSurface = self.PPW_SURFACE
         element_positions = np.column_stack(
             (self._elements["X"], self._elements["Y"], self._elements["Z"])
         )
-        if subset_indices is not None:
-            element_positions = element_positions[subset_indices]
-            num_elements = len(subset_indices)
-        else:
-            num_elements = self._num_elements
         return generate_flat_array_2d_tx(
             element_positions,
-            num_elements,
+            self._num_elements,
             self._element_size,
             deadspace=self._zdistance,
             rotation_z=self._RotationZ,

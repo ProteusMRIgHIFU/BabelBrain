@@ -11,6 +11,7 @@ from PySide6.QtCore import Signal, Slot, QObject, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 from Localization import TR
 from babel_transducers.transducer_templates.babel_base_phase_array_tx import BabelBasePhaseArray
+from babel_transducers.transducer_templates.babel_base_tx import AddTxSet, RestoreTxSet
 from CalculateFieldProcess import CalculateFieldProcess
 from GUIComponents.ScrollBars import ScrollBars as WidgetScrollBars
 
@@ -103,6 +104,7 @@ class FlatArray2DTx(BabelBasePhaseArray):
 
         if ret == QMessageBox.Yes:
             return True
+        RestoreTxSet(self.Widget,Skull)
         self.Widget.XSteeringSpinBox.setValue(XSteering*1e3)
         self.Widget.YSteeringSpinBox.setValue(YSteering*1e3)
         self.Widget.ZSteeringSpinBox.setValue(ZSteering*1e3)
@@ -194,6 +196,7 @@ class RunAcousticSim(QObject):
         kargs['element_size'] = self._mainApp.AcSim.Config['ElementSize']
         kargs['coordinate_system'] = self._mainApp.AcSim.Config.get('CoordinateSystem','cartesian')
         kargs['distance_tx_bottom_to_outplane'] = self._mainApp.AcSim.Config['DistanceTxBottomToOutplane']
+        AddTxSet(self._mainApp,kargs)
         kargs['Aperture'] = self._mainApp.AcSim.Config['TxDiam']
         kargs['COMPUTING_BACKEND']=COMPUTING_BACKEND
         kargs['basePPW']=basePPW
