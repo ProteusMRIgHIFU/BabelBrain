@@ -107,12 +107,19 @@ def SaveHashInfo(precursorfiles, outputfilename, output=None, CTType=None, HUT=N
         print("Hash data not saved, invalid output file type specified")
 
 
-def RunElastix(reference,moving,finalname,ElastixOptimizer='AdaptiveStochasticGradientDescent'):
+def RunElastix(reference,moving,finalname,ElastixOptimizer='AdaptiveStochasticGradientDescent',
+               FinalBSplineInterpolationOrder=3):
     template = os.path.join(resource_path(__file__), 'rigid_template.txt')
     with open(template,'r') as g:
         Params=g.readlines()
     #we specify the optimizer to use
     Params.append('\n(Optimizer "'+ElastixOptimizer+'")\n')
+    #and the order of the B-spline interpolation used to resample the final result
+    # 3 (cubic) may overshoot at borders of high-contrast regions, 1 (linear) does not, 0 is nearest neighbor
+    FinalBSplineInterpolationOrder=int(FinalBSplineInterpolationOrder)
+    if FinalBSplineInterpolationOrder<0 or FinalBSplineInterpolationOrder>5:
+        raise ValueError('FinalBSplineInterpolationOrder must be between 0 and 5, got %i' % FinalBSplineInterpolationOrder)
+    Params.append('(FinalBSplineInterpolationOrder '+str(FinalBSplineInterpolationOrder)+')\n')
     with tempfile.TemporaryDirectory() as tmpdirname:
         elastix_param = os.path.join(tmpdirname,'inputparam.txt')
         with open(elastix_param,'w') as g:
@@ -201,7 +208,8 @@ def N4BiasCorrec(input,file_manager,hashFiles,output=None,shrinkFactor=4,
 
     return corrected_image_full_resolution
 
-def CTCorreg(InputT1,file_manager, ElastixOptimizer, ResampleFunc=None, ResampleBackend='OpenCL'):
+def CTCorreg(InputT1,file_manager, ElastixOptimizer, ResampleFunc=None, ResampleBackend='OpenCL',
+             ElastixFinalBSplineInterpolationOrder=3):
     # coreg = 0, do not coregister, just load data
     # coreg = 1 , coregister CT-->MRI space
     # coreg = 2 , coregister MRI-->CT space
@@ -258,7 +266,8 @@ def CTCorreg(InputT1,file_manager, ElastixOptimizer, ResampleFunc=None, Resample
 
             # Since we're not saving the elastix result with our file_manager, we need to ensure the prerequisite files are not currently being saved
             file_manager.wait_for_file(T1fname_CTRes)
-            RunElastix(T1fname_CTRes,InputCT,CTInT1W,ElastixOptimizer)
+            RunElastix(T1fname_CTRes,InputCT,CTInT1W,ElastixOptimizer,
+                       FinalBSplineInterpolationOrder=ElastixFinalBSplineInterpolationOrder)
 
             with CodeTimer("Reloading Elastix Output, adding hashes to header, and saving", unit="s"):
                 elastixoutput = file_manager.load_file(CTInT1W)
@@ -270,7 +279,8 @@ def CTCorreg(InputT1,file_manager, ElastixOptimizer, ResampleFunc=None, Resample
 
             # Since we're not saving the elastix result with our file_manager, we need to ensure the prerequisite files are not currently being saved
             file_manager.wait_for_file(T1fnameBiasCorrec)
-            RunElastix(InputCT,T1fnameBiasCorrec,T1WinCT,ElastixOptimizer)
+            RunElastix(InputCT,T1fnameBiasCorrec,T1WinCT,ElastixOptimizer,
+                       FinalBSplineInterpolationOrder=ElastixFinalBSplineInterpolationOrder)
 
             with CodeTimer("Reloading Elastix Output, adding hashes to header, and saving", unit="s"):
                 elastixoutput = file_manager.load_file(T1WinCT)
@@ -284,7 +294,8 @@ def BiasCorrecAndCoreg(InputT1,
                        file_manager,
                        ElastixOptimizer,
                        bIsPetra=False,
-                       bInvertZTE=True):
+                       bInvertZTE=True,
+                       ElastixFinalBSplineInterpolationOrder=3):
     
     InputZTE = file_manager.input_files['ExtraScan']
     
@@ -311,7 +322,8 @@ def BiasCorrecAndCoreg(InputT1,
     # Since we're not saving the elastix result with our file_manager, we need to ensure the prerequisite files are not currently being saved
     file_manager.wait_for_file(T1fnameBiasCorrec)
     file_manager.wait_for_file(ZTEfnameBiasCorrec)
-    RunElastix(T1fnameBiasCorrec,ZTEfnameBiasCorrec,ZTEInT1W,ElastixOptimizer)
+    RunElastix(T1fnameBiasCorrec,ZTEfnameBiasCorrec,ZTEInT1W,ElastixOptimizer,
+               FinalBSplineInterpolationOrder=ElastixFinalBSplineInterpolationOrder)
     
     img = file_manager.load_file(T1fnameBiasCorrec,nifti_load_method='sitk',sitk_dtype=sitk.sitkFloat32)
     try:

@@ -861,6 +861,44 @@ to skin (mm)</string>
       <string>Generate air regions</string>
      </property>
     </widget>
+    <widget class="QLabel" name="ElastixFinalBSplineOrderLabel">
+     <property name="geometry">
+      <rect>
+       <x>268</x>
+       <y>82</y>
+       <width>221</width>
+       <height>20</height>
+      </rect>
+     </property>
+     <property name="toolTip">
+      <string>Order of the B-spline interpolation used by elastix to resample the co-registered CT/ZTE/PETRA image (FinalBSplineInterpolationOrder). 3 = cubic (default, may overshoot at high-contrast borders), 1 = linear (no overshoot), 0 = nearest neighbor.</string>
+     </property>
+     <property name="text">
+      <string>Elastix final B-spline order</string>
+     </property>
+    </widget>
+    <widget class="QSpinBox" name="ElastixFinalBSplineOrderSpinBox">
+     <property name="geometry">
+      <rect>
+       <x>495</x>
+       <y>81</y>
+       <width>42</width>
+       <height>22</height>
+      </rect>
+     </property>
+     <property name="toolTip">
+      <string>Order of the B-spline interpolation used by elastix to resample the co-registered CT/ZTE/PETRA image (FinalBSplineInterpolationOrder). 3 = cubic (default, may overshoot at high-contrast borders), 1 = linear (no overshoot), 0 = nearest neighbor.</string>
+     </property>
+     <property name="minimum">
+      <number>0</number>
+     </property>
+     <property name="maximum">
+      <number>5</number>
+     </property>
+     <property name="value">
+      <number>3</number>
+     </property>
+    </widget>
     <zorder>frame_3</zorder>
     <zorder>label_5</zorder>
     <zorder>ElastixOptimizercomboBox</zorder>
@@ -888,6 +926,8 @@ to skin (mm)</string>
     <zorder>FocalLengthLabel_11</zorder>
     <zorder>SegmentBrainTissuecheckBox</zorder>
     <zorder>ExtractAirRegionscheckBox</zorder>
+    <zorder>ElastixFinalBSplineOrderLabel</zorder>
+    <zorder>ElastixFinalBSplineOrderSpinBox</zorder>
    </widget>
    <widget class="QWidget" name="tab_2">
     <attribute name="title">
@@ -1576,6 +1616,7 @@ for large thermal simulation</string>
   <tabstop>ManualFOVcheckBox</tabstop>
   <tabstop>InvertZTEcheckBox</tabstop>
   <tabstop>ExtractAirRegionscheckBox</tabstop>
+  <tabstop>ElastixFinalBSplineOrderSpinBox</tabstop>
   <tabstop>FOVDiameterSpinBox</tabstop>
   <tabstop>FOVLengthSpinBox</tabstop>
   <tabstop>DisableCTMedianFiltercheckBox</tabstop>

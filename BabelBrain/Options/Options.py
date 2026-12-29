@@ -81,6 +81,7 @@ class OptionalParams(object):
         self._DefaultAdvanced['FOVLength']=400.0
         self._DefaultAdvanced['bForceUseBlender']=False
         self._DefaultAdvanced['ElastixOptimizer']='AdaptiveStochasticGradientDescent'
+        self._DefaultAdvanced['ElastixFinalBSplineInterpolationOrder']=3
         self._DefaultAdvanced['TrabecularProportion']=0.8
         self._DefaultAdvanced['CTX_500_Correction']='Original'
         self._DefaultAdvanced['CTX_250_Correction']='Original'
@@ -441,6 +442,7 @@ class AdvancedOptions(QDialog):
         self.ui.ManualFOVcheckBox.toggled.connect(self.EnableManualFOV)
         
         self.ui.ElastixOptimizercomboBox.setCurrentIndex(sel)
+        self.ui.ElastixFinalBSplineOrderSpinBox.setValue(values.ElastixFinalBSplineInterpolationOrder)
         self.ui.ForceBlendercheckBox.setChecked(values.bForceUseBlender)
         self.ui.ManualFOVcheckBox.setChecked(values.bApplyBOXFOV)
         self.ui.FOVDiameterSpinBox.setValue(values.FOVDiameter)
@@ -507,6 +509,7 @@ class AdvancedOptions(QDialog):
         self.NewValues.FOVLength=self.ui.FOVLengthSpinBox.value()
         self.NewValues.bForceUseBlender=self.ui.ForceBlendercheckBox.isChecked()
         self.NewValues.ElastixOptimizer=self.ui.ElastixOptimizercomboBox.currentText()
+        self.NewValues.ElastixFinalBSplineInterpolationOrder=self.ui.ElastixFinalBSplineOrderSpinBox.value()
         self.NewValues.TrabecularProportion=self.ui.TrabecularProportionSpinBox.value()
         # self.NewValues.CTX_500_Correction=self.ui.CTX500CorrectioncomboBox.currentText()
         self.NewValues.PetraNPeaks=self.ui.PetraNPeaksSpinBox.value()
