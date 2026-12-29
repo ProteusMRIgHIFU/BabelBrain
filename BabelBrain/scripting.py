@@ -115,6 +115,19 @@ def restore_dialogs():
         setattr(QMessageBox, name, staticmethod(orig))
 
 
+# ── Run mode ─────────────────────────────────────────────────────────────────
+# Set by run_scripting(). True only while a script runs with --headless, i.e. with
+# no one able to answer an interactive confirmation (e.g. the pseudo-CT check).
+_HEADLESS_SCRIPTING = False
+
+
+def is_headless_scripting():
+    """True when BabelBrain is being driven by a script (--execute/--code) with
+    --headless. GUI code uses it to auto-accept confirmations a person would
+    otherwise have to give, such as the ZTE/PETRA pseudo-CT histogram."""
+    return _HEADLESS_SCRIPTING
+
+
 # ── Integration-test helpers ─────────────────────────────────────────────────
 class ScriptError(RuntimeError):
     pass
@@ -481,8 +494,10 @@ def run_scripting(app, args):
     """Entry point used by BabelBrain.main() for --execute / --code. Reuses the
     established BABEL_PYTEST bypass so file-save dialogs etc. don't block an
     unattended run. Returns the process exit code."""
+    global _HEADLESS_SCRIPTING
     os.environ.setdefault('BABEL_PYTEST', '1')
     headless = getattr(args, 'headless', False)
+    _HEADLESS_SCRIPTING = bool(headless)
     keep_open = getattr(args, 'keep_open', False)
     if keep_open and headless:
         print("[scripting] --keep-open ignored under --headless (no visible window).")

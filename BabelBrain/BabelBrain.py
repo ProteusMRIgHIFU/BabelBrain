@@ -460,6 +460,35 @@ _BrainsightSyncPath = str(Path.home()) + os.sep + '.BabelBrainSync'
 
 ######################
 
+def _IsHeadlessScripting():
+    '''True only when BabelBrain is driven by a script (--execute/--code) with
+    --headless. The scripting module is only imported in that mode, so a normal
+    GUI session (or server mode) always gets False here.'''
+    scripting = sys.modules.get('scripting')
+    return bool(scripting is not None and getattr(scripting, 'is_headless_scripting', lambda: False)())
+
+
+def _WarnPseudoCTAutoAccepted(pCTfname, scanType):
+    histogram = os.path.join(os.path.dirname(pCTfname), 'pCT_histogram.pdf')
+    bar = '!' * 100
+    msg = [bar,
+           '!!! WARNING: HEADLESS SCRIPTING MODE - THE %s PSEUDO-CT WAS ACCEPTED WITHOUT VERIFICATION' % scanType,
+           '!!!',
+           '!!! In an interactive session BabelBrain asks the user to confirm the pseudo-CT histogram.',
+           '!!! Because this run is scripted and headless, the scripting engine is ASSUMING THE PSEUDO-CT IS CORRECT.',
+           '!!! A badly acquired or prepared %s sequence gives a wrong pseudo-CT, and then WRONG skull' % scanType,
+           '!!! acoustic properties and WRONG acoustic/thermal results, with no other error reported.',
+           '!!!',
+           '!!! YOU MUST VERIFY THE HISTOGRAM YOURSELF before trusting these results:',
+           '!!!     %s' % histogram,
+           '!!! The skull bone histogram limit should not be far from, or above, the typical HU limit (2000).',
+           '!!!     pseudo-CT: %s' % pCTfname,
+           bar]
+    print('\n'.join(msg), flush=True)
+    logging.warning('Headless scripting: %s pseudo-CT auto-accepted without verification; '
+                   'check the histogram %s', scanType, histogram)
+
+
 class BabelBrain(QWidget):
     '''
     Main TUS simulation application
@@ -1445,7 +1474,12 @@ class BabelBrain(QWidget):
             self._bRemotePlanningComplete = True
         if self.Config['bUseCT']:
             if self.Config['CTType'] in [2,3]:
-                if not ConfirmPseudoCT(output_files['pCTfname']):
+                if _IsHeadlessScripting():
+                    # Nobody can look at the histogram in a headless scripted run,
+                    # and the confirmation dialog would block it forever.
+                    _WarnPseudoCTAutoAccepted(output_files['pCTfname'],
+                                              'ZTE' if self.Config['CTType']==2 else 'PETRA')
+                elif not ConfirmPseudoCT(output_files['pCTfname']):
                     self.UpdateMask(bDeleteOnly=True)
                     return
         self.UpdateMask()
