@@ -387,7 +387,7 @@ class SimulationConditions(SimulationConditionsBASE):
         
     def CreateSources(self,ramp_length=4):
         #we create the list of functions sources taken from the Rayliegh incident field
-        LengthSource=np.floor(self._TimeSimulation/(1.0/self._Frequency))*1/self._Frequency
+        LengthSource=self._TimeSimulation
         TimeVectorSource=np.arange(0,LengthSource+self._TemporalStep,self._TemporalStep)
         #we do as in k-wave to create a ramped signal
         
@@ -484,7 +484,7 @@ class SimulationConditions(SimulationConditionsBASE):
         
     def CreateSourcesRefocus(self,ramp_length=4):
         #we create the list of functions sources taken from the Rayliegh incident field
-        LengthSource=np.floor(self._TimeSimulation/(1.0/self._Frequency))*1/self._Frequency
+        LengthSource=self._TimeSimulation
         TimeVectorSource=np.arange(0,LengthSource+self._TemporalStep,self._TemporalStep)
         #we do as in k-wave to create a ramped signal
         
